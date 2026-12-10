@@ -190,7 +190,7 @@ import {
   generateRecoveryCodes,
   consumeRecoveryCode
 } from './clientSecurity';
-import { apiUrl, authenticatedFetch } from './apiConfig';
+import { apiUrl, authenticatedFetch, parseJsonResponse } from './apiConfig';
 import {
   ADMIN_LOGIN_PATH,
   ADMIN_DASHBOARD_PATH,
@@ -581,17 +581,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {}
 
     fetch(apiUrl('/api/auth/session'), {
-      credentials: 'same-origin',
+      credentials: 'include',
       headers: storedToken ? { Authorization: `Bearer ${storedToken}` } : {}
     })
-      .then((res) => {
+      .then(async (res) => {
         if (res.status === 401) {
           try {
             window.localStorage.removeItem('printflow_access_token');
           } catch {}
           return null;
         }
-        return res.ok ? res.json() : null;
+        const parsed = await parseJsonResponse<any>(res);
+        return parsed.ok ? parsed.data : null;
       })
       .then((data) => {
         if (data?.success && data?.user) {
@@ -608,7 +609,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Public shops loader: fetch live shops from Supabase for public directory and customers
   useEffect(() => {
     fetch(apiUrl('/api/public/shops'))
-      .then((res) => (res.ok ? res.json() : null))
+      .then(async (res) => {
+        const parsed = await parseJsonResponse<any>(res);
+        return parsed.ok ? parsed.data : null;
+      })
       .then((data) => {
         if (data?.success && Array.isArray(data.shops)) {
           const newShops: Shop[] = data.shops.map((s: any) => ({
@@ -681,12 +685,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const endpoint = currentUser?.role === 'ADMIN' ? '/api/admin/plans' : '/api/public/plans';
       const res = currentUser?.role === 'ADMIN'
         ? await authenticatedFetch(endpoint)
-        : await fetch(apiUrl(endpoint), { credentials: 'same-origin' });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.success && Array.isArray(data.plans)) {
-          setPlans(data.plans);
-        }
+        : await fetch(apiUrl(endpoint), { credentials: 'include' });
+      const parsed = await parseJsonResponse<any>(res);
+      if (parsed.ok && parsed.data?.success && Array.isArray(parsed.data.plans)) {
+        setPlans(parsed.data.plans);
       }
     } catch (err) {
       console.warn('[store] Plans sync notice:', err);
@@ -742,7 +744,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const response = await fetch(apiUrl('/api/auth/register'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
+        credentials: 'include',
         body: JSON.stringify({
           shopName: data.shopName.trim(),
           ownerName: data.ownerName.trim(),
@@ -754,13 +756,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })
       });
 
-      const responseText = await response.text();
-      let resData: any = {};
-      try {
-        resData = JSON.parse(responseText);
-      } catch {
-        return { success: false, message: response.ok ? 'Unexpected response format from server.' : `Server returned error (${response.status}). Please try again.` };
+      const parsed = await parseJsonResponse<any>(response);
+      if (!parsed.data) {
+        return { success: false, message: parsed.error || `Server returned error (${response.status}). Please try again.` };
       }
+      const resData = parsed.data;
 
       if (!response.ok || !resData.success) {
         return { success: false, message: resData.error || 'Registration failed. Database is currently unavailable.' };
@@ -816,16 +816,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const response = await fetch(apiUrl('/api/auth/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
+        credentials: 'include',
         body: JSON.stringify({ email: trimmedEmail, password })
       });
-      const responseText = await response.text();
-      let data: any = {};
-      try {
-        data = JSON.parse(responseText);
-      } catch {
-        return { success: false, message: response.ok ? 'Unexpected response format from server.' : `Server returned error (${response.status}). Please try again.` };
+      const parsed = await parseJsonResponse<any>(response);
+      if (!parsed.data) {
+        return { success: false, message: parsed.error || `Server returned error (${response.status}). Please try again.` };
       }
+      const data = parsed.data;
 
       if (!response.ok || !data.success) {
         return { success: false, message: data.error || 'Invalid email or password. Please verify your credentials.' };
@@ -843,8 +841,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         shopId: data.user.shopId,
         createdAt: new Date().toISOString()
       };
-
-      console.log('[Supabase Auth Debug] Server authentication response payload:', data);
 
       setCurrentUser(serverUser);
       if (serverUser.shopId) {
@@ -868,16 +864,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const response = await fetch(apiUrl(ADMIN_API_LOGIN_PATH), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
+        credentials: 'include',
         body: JSON.stringify({ email: trimmedEmail, password })
       });
-      const responseText = await response.text();
-      let data: any = {};
-      try {
-        data = JSON.parse(responseText);
-      } catch {
-        return { success: false, message: response.ok ? 'Unexpected response format from server.' : `Server returned error (${response.status}). Access restricted.` };
+      const parsed = await parseJsonResponse<any>(response);
+      if (!parsed.data) {
+        return { success: false, message: parsed.error || `Server returned error (${response.status}). Access restricted.` };
       }
+      const data = parsed.data;
       if (!response.ok || !data.success) {
         return { success: false, message: data.error || 'Invalid administrator credentials. Access restricted.' };
       }
@@ -917,17 +911,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const response = await fetch(apiUrl('/api/auth/forgot-password'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
+        credentials: 'include',
         body: JSON.stringify({ email: trimmedEmail })
       });
-      const data = await response.json();
-      return { 
-        success: true, 
+      const parsed = await parseJsonResponse<any>(response);
+      if (parsed.isHtml || (!parsed.data && !response.ok)) {
+        return {
+          success: false,
+          message: parsed.error || 'Authentication service is temporarily unreachable. Please try again.'
+        };
+      }
+      const data = parsed.data || {};
+      return {
+        success: true,
         message: data.message || 'If an account exists for this email address, you will receive a password reset link shortly. Please check your inbox and spam folder.',
         devResetLink: data.devResetLink
       };
     } catch {
-      return { success: true, message: 'If an account exists for this email address, you will receive a password reset link shortly. Please check your inbox and spam folder.' };
+      return { success: false, message: 'Could not connect to authentication service. Please check your connection.' };
     }
   };
 
@@ -937,10 +938,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const response = await fetch(apiUrl('/api/auth/reset-password'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin',
+        credentials: 'include',
         body: JSON.stringify({ token, newPassword })
       });
-      const data = await response.json();
+      const parsed = await parseJsonResponse<any>(response);
+      if (!parsed.data) {
+        return { success: false, message: parsed.error || `Server returned error (${response.status}). Please try again.` };
+      }
+      const data = parsed.data;
       if (!response.ok || !data.success) {
         return { success: false, message: data.error || 'Failed to reset password. The link may have expired or already been used.' };
       }

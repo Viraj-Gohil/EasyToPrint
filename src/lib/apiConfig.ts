@@ -203,40 +203,172 @@ export async function authenticatedFetch(endpoint: string, options: RequestInit 
   return fetch(url, fetchOptions);
 }
 
+export interface ParsedApiResponse<T = any> {
+  ok: boolean;
+  status: number;
+  data: T | null;
+  error?: string;
+  contentType: string;
+  isHtml: boolean;
+  isEmpty: boolean;
+  redirected: boolean;
+}
+
+/**
+ * Checks whether a Content-Type header represents a valid JSON media type
+ * (e.g. application/json, application/problem+json, application/vnd.api+json).
+ */
+export function isJsonMediaType(contentType: string): boolean {
+  const mime = (contentType || '').split(';')[0].trim().toLowerCase();
+  return mime === 'application/json' || mime === 'application/problem+json' || /^application\/[a-z0-9.+-]+\+json$/i.test(mime);
+}
+
+/**
+ * Safely inspects HTTP status, Content-Type, empty bodies, and HTML fallbacks
+ * before parsing JSON. Never calls response.json() blindly and never logs sensitive data.
+ */
+export async function parseJsonResponse<T = any>(response: Response): Promise<ParsedApiResponse<T>> {
+  const status = response.status;
+  const contentType = response.headers.get('content-type') || '';
+  const mime = contentType.split(';')[0].trim().toLowerCase();
+  const redirected = Boolean(response.redirected);
+
+  // Handle empty-body status codes cleanly without attempting JSON.parse
+  if (status === 204 || status === 205 || status === 304) {
+    return {
+      ok: response.ok,
+      status,
+      data: null,
+      contentType,
+      isHtml: false,
+      isEmpty: true,
+      redirected
+    };
+  }
+
+  let rawText = '';
+  try {
+    rawText = await response.text();
+  } catch {
+    return {
+      ok: false,
+      status,
+      data: null,
+      error: `Failed to read response body from server (HTTP ${status}).`,
+      contentType,
+      isHtml: false,
+      isEmpty: true,
+      redirected
+    };
+  }
+
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return {
+      ok: response.ok,
+      status,
+      data: null,
+      error: response.ok ? undefined : `Server returned an empty error response (HTTP ${status}).`,
+      contentType,
+      isHtml: false,
+      isEmpty: true,
+      redirected
+    };
+  }
+
+  const looksLikeHtml =
+    mime === 'text/html' ||
+    mime === 'application/xhtml+xml' ||
+    /^<!doctype\s+html/i.test(trimmed) ||
+    /^<html[\s>]/i.test(trimmed);
+
+  if (looksLikeHtml) {
+    return {
+      ok: false,
+      status,
+      data: null,
+      error: response.ok
+        ? 'API request returned an HTML page instead of JSON. Ensure /api routes are served by the EasyToPrint backend server.'
+        : `Server returned an HTML error page (HTTP ${status}). Please verify backend API routing.`,
+      contentType,
+      isHtml: true,
+      isEmpty: false,
+      redirected
+    };
+  }
+
+  if (!isJsonMediaType(contentType)) {
+    if (status === 401 || status === 403) {
+      return {
+        ok: false,
+        status,
+        data: null,
+        error: status === 401 ? 'Authentication required. Please sign in again.' : 'Access denied for this request.',
+        contentType,
+        isHtml: false,
+        isEmpty: false,
+        redirected
+      };
+    }
+
+    return {
+      ok: false,
+      status,
+      data: null,
+      error: response.ok
+        ? `Unexpected response format from server (${mime || 'unknown content type'}).`
+        : `Server returned error (HTTP ${status}). Please try again.`,
+      contentType,
+      isHtml: false,
+      isEmpty: false,
+      redirected
+    };
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed) as T;
+    const errorMessage =
+      !response.ok
+        ? ((parsed as any)?.error || (parsed as any)?.detail || (parsed as any)?.message || `Request failed with status ${status}.`)
+        : undefined;
+
+    return {
+      ok: response.ok,
+      status,
+      data: parsed,
+      error: errorMessage,
+      contentType,
+      isHtml: false,
+      isEmpty: false,
+      redirected
+    };
+  } catch {
+    return {
+      ok: false,
+      status,
+      data: null,
+      error: `Server returned malformed JSON response (HTTP ${status}).`,
+      contentType,
+      isHtml: false,
+      isEmpty: false,
+      redirected
+    };
+  }
+}
+
 export async function safeJsonFetch<T = any>(
   endpoint: string,
   options: RequestInit = {}
 ): Promise<{ ok: boolean; status: number; data: T; error?: string }> {
   try {
     const response = await authenticatedFetch(endpoint, options);
-    const contentType = response.headers.get('content-type') || '';
-    if (contentType.toLowerCase().includes('application/json')) {
-      try {
-        const data = await response.json();
-        return {
-          ok: response.ok,
-          status: response.status,
-          data,
-          error: !response.ok ? (data?.error || `Request failed with status ${response.status}`) : undefined
-        };
-      } catch {
-        return {
-          ok: false,
-          status: response.status,
-          data: {} as T,
-          error: `Server returned invalid JSON response (Status ${response.status}).`
-        };
-      }
-    } else {
-      return {
-        ok: false,
-        status: response.status,
-        data: {} as T,
-        error: response.ok
-          ? `Server returned non-JSON response.`
-          : `Server returned error status ${response.status}.`
-      };
-    }
+    const parsed = await parseJsonResponse<T>(response);
+    return {
+      ok: parsed.ok,
+      status: parsed.status,
+      data: (parsed.data ?? ({} as T)),
+      error: parsed.error
+    };
   } catch (err: any) {
     return {
       ok: false,

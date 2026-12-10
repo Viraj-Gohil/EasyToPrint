@@ -11345,6 +11345,40 @@ app.use((req: Request, res: Response, next) => {
   return next();
 });
 
+// Ensure unmatched /api/* routes NEVER fall through to the SPA HTML fallback
+app.all('/api/*', (req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  return res.status(404).json({
+    success: false,
+    error: `API endpoint not found: ${req.method} ${req.path}`
+  });
+});
+
+// Structured JSON error boundary for /api/* routes (handles malformed JSON bodies & uncaught errors)
+app.use((err: any, req: Request, res: Response, next: NextFunction) => {
+  if (!req.path.startsWith('/api/')) {
+    return next(err);
+  }
+  if (res.headersSent) {
+    return next(err);
+  }
+  const isSyntaxError = err instanceof SyntaxError && (err as any)?.status === 400;
+  const statusCode = isSyntaxError ? 400 : (typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500);
+  if (statusCode >= 500) {
+    logger.error('[API Error Boundary] Unhandled API error', {
+      path: req.path,
+      method: req.method,
+      statusCode,
+      error: deepRedact(err?.message || 'Internal server error')
+    });
+  }
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  return res.status(statusCode).json({
+    success: false,
+    error: isSyntaxError ? 'Invalid JSON request payload.' : 'An unexpected server error occurred. Please try again.'
+  });
+});
+
 // ============================================================================
 // 5. STATIC ASSETS & VITE MIDDLEWARE INTEGRATION
 // ============================================================================
@@ -11449,6 +11483,9 @@ async function startServer() {
       })
     );
     app.get('*', (req: Request, res: Response) => {
+      if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ success: false, error: 'API endpoint not found.' });
+      }
       const indexFile = path.join(distPath, 'index.html');
       const rawHtml = fs.readFileSync(indexFile, 'utf-8');
       const { html, statusCode, robotsHeader } = injectRouteSeoIntoHtml(rawHtml, req.path);
@@ -11465,6 +11502,9 @@ async function startServer() {
       });
       app.use(vite.middlewares);
       app.get('*', async (req: Request, res: Response, next) => {
+        if (req.path.startsWith('/api/')) {
+          return res.status(404).json({ success: false, error: 'API endpoint not found.' });
+        }
         try {
           const indexFile = path.resolve('index.html');
           const rawHtml = fs.readFileSync(indexFile, 'utf-8');
@@ -11481,6 +11521,9 @@ async function startServer() {
       if (distExists) {
         app.use(express.static(distPath, { index: false }));
         app.get('*', (req: Request, res: Response) => {
+          if (req.path.startsWith('/api/')) {
+            return res.status(404).json({ success: false, error: 'API endpoint not found.' });
+          }
           const indexFile = path.join(distPath, 'index.html');
           const rawHtml = fs.readFileSync(indexFile, 'utf-8');
           const { html, statusCode, robotsHeader } = injectRouteSeoIntoHtml(rawHtml, req.path);

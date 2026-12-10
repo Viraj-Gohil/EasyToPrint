@@ -31,6 +31,7 @@ import {
 import { Button } from '../ui/Button';
 import { Chip } from '../ui/Chip';
 import { ADMIN_DASHBOARD_PATH } from '../../lib/adminConfig';
+import { apiUrl, parseJsonResponse } from '../../lib/apiConfig';
 
 interface AuthPagesProps {
   initialView?: 'login' | 'register' | 'forgot' | 'reset-password';
@@ -243,13 +244,15 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
   const checkAvailability = async (emailVal: string, phoneVal: string) => {
     if (!emailVal && !phoneVal) return;
     try {
-      const res = await fetch('/api/auth/check-availability', {
+      const res = await fetch(apiUrl('/api/auth/check-availability'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ email: emailVal, phone: phoneVal })
       });
-      const data = await res.json();
-      if (data?.success) {
+      const parsed = await parseJsonResponse<any>(res);
+      const data = parsed.data;
+      if (parsed.ok && data?.success) {
         if (data.emailExists) {
           setEmailExistsError('This email address is already registered. Please use another email or log in.');
         } else {
@@ -340,13 +343,15 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
     // Race-safe backend availability re-check before submission
     setIsSubmitting(true);
     try {
-      const resAvail = await fetch('/api/auth/check-availability', {
+      const resAvail = await fetch(apiUrl('/api/auth/check-availability'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ email: registerEmail, phone: registerPhone })
       });
-      const dataAvail = await resAvail.json();
-      if (dataAvail?.success) {
+      const parsedAvail = await parseJsonResponse<any>(resAvail);
+      const dataAvail = parsedAvail.data;
+      if (parsedAvail.ok && dataAvail?.success) {
         if (dataAvail.emailExists) {
           const errText = 'This email address is already registered. Please use another email or log in.';
           setEmailExistsError(errText);
@@ -395,20 +400,21 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
     setErrorMessage(null);
     setIsSubmitting(true);
     try {
-      const res = await fetch('/api/auth/verify-email-otp', {
+      const res = await fetch(apiUrl('/api/auth/verify-email-otp'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ email: verificationEmail, otp: otpCode })
       });
-      const data = await res.json();
+      const parsed = await parseJsonResponse<any>(res);
       setIsSubmitting(false);
-      if (data.success) {
-        if (data.accessToken) {
-          localStorage.setItem('printflow_access_token', data.accessToken);
+      if (parsed.ok && parsed.data?.success) {
+        if (parsed.data.accessToken) {
+          localStorage.setItem('printflow_access_token', parsed.data.accessToken);
         }
         window.location.href = '/shop/dashboard';
       } else {
-        setErrorMessage(data.error || 'Invalid or expired OTP. Please try again.');
+        setErrorMessage(parsed.error || parsed.data?.error || 'Invalid or expired OTP. Please try again.');
       }
     } catch {
       setIsSubmitting(false);
@@ -421,18 +427,19 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
     setErrorMessage(null);
     setIsSubmitting(true);
     try {
-      const res = await fetch('/api/auth/resend-email-otp', {
+      const res = await fetch(apiUrl('/api/auth/resend-email-otp'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ email: verificationEmail })
       });
-      const data = await res.json();
+      const parsed = await parseJsonResponse<any>(res);
       setIsSubmitting(false);
-      if (data.success) {
+      if (parsed.ok && parsed.data?.success) {
         setResendCountdown(60);
         setCanResend(false);
       } else {
-        setErrorMessage(data.error || 'Failed to resend OTP.');
+        setErrorMessage(parsed.error || parsed.data?.error || 'Failed to resend OTP.');
       }
     } catch {
       setIsSubmitting(false);
@@ -456,20 +463,21 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
     const cleanEmail = forgotEmail.trim().toLowerCase();
     setIsSubmitting(true);
     try {
-      const res = await fetch('/api/auth/forgot-password', {
+      const res = await fetch(apiUrl('/api/auth/forgot-password'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ email: cleanEmail })
       });
-      const data = await res.json();
+      const parsed = await parseJsonResponse<any>(res);
       setIsSubmitting(false);
-      if (data.success) {
-        setMaskedEmail(data.maskedEmail || data.maskedContact || maskEmail(cleanEmail));
+      if (parsed.ok && parsed.data?.success) {
+        setMaskedEmail(parsed.data.maskedEmail || parsed.data.maskedContact || maskEmail(cleanEmail));
         setResetResendCountdown(60);
         setResetCanResend(false);
         setView('verify-reset-otp');
       } else {
-        setErrorMessage(data.error || 'Failed to process password recovery request.');
+        setErrorMessage(parsed.error || parsed.data?.error || 'Failed to process password recovery request.');
       }
     } catch {
       setIsSubmitting(false);
@@ -484,18 +492,19 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
     setErrorMessage(null);
     setIsSubmitting(true);
     try {
-      const res = await fetch('/api/auth/verify-reset-otp', {
+      const res = await fetch(apiUrl('/api/auth/verify-reset-otp'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ email: forgotEmail.trim().toLowerCase(), otp: resetOtpCode })
       });
-      const data = await res.json();
+      const parsed = await parseJsonResponse<any>(res);
       setIsSubmitting(false);
-      if (data.success && data.resetToken) {
-        setResetToken(data.resetToken);
+      if (parsed.ok && parsed.data?.success && parsed.data?.resetToken) {
+        setResetToken(parsed.data.resetToken);
         setView('reset-password');
       } else {
-        setErrorMessage(data.error || 'Invalid or expired email verification code.');
+        setErrorMessage(parsed.error || parsed.data?.error || 'Invalid or expired email verification code.');
       }
     } catch {
       setIsSubmitting(false);
@@ -509,18 +518,19 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
     setErrorMessage(null);
     setIsSubmitting(true);
     try {
-      const res = await fetch('/api/auth/resend-reset-otp', {
+      const res = await fetch(apiUrl('/api/auth/resend-reset-otp'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ email: forgotEmail.trim().toLowerCase() })
       });
-      const data = await res.json();
+      const parsed = await parseJsonResponse<any>(res);
       setIsSubmitting(false);
-      if (data.success) {
+      if (parsed.ok && parsed.data?.success) {
         setResetResendCountdown(60);
         setResetCanResend(false);
       } else {
-        setErrorMessage(data.error || 'Failed to resend email verification code.');
+        setErrorMessage(parsed.error || parsed.data?.error || 'Failed to resend email verification code.');
       }
     } catch {
       setIsSubmitting(false);
@@ -553,17 +563,18 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
 
     setIsSubmitting(true);
     try {
-      const res = await fetch('/api/auth/reset-password', {
+      const res = await fetch(apiUrl('/api/auth/reset-password'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ resetToken, newPassword: newResetPassword })
       });
-      const data = await res.json();
+      const parsed = await parseJsonResponse<any>(res);
       setIsSubmitting(false);
-      if (data.success) {
+      if (parsed.ok && parsed.data?.success) {
         setView('reset-success');
       } else {
-        setErrorMessage(data.error || 'Failed to reset password.');
+        setErrorMessage(parsed.error || parsed.data?.error || 'Failed to reset password.');
       }
     } catch {
       setIsSubmitting(false);
