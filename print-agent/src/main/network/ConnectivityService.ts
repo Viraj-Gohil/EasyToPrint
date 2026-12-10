@@ -5,6 +5,10 @@ import {
   ConnectivitySnapshot,
   StartupPhase
 } from '../../renderer/types/agent.js';
+import {
+  getDefaultAgentServerUrl,
+  normalizeAgentServerUrl
+} from '../../shared/agentDomainConfig.js';
 
 export interface ProbeResult {
   ok: boolean;
@@ -17,7 +21,7 @@ export interface ProbeResult {
 export type ConnectivityReason = 'startup' | 'manual_retry' | 'network_event' | 'runtime_probe';
 
 export interface ConnectivityServiceOptions {
-  /** Returns the configured EasyToPrint server base URL (e.g. https://easytoprint.devpixel.space) */
+  /** Returns the configured EasyToPrint server base URL (e.g. https://easytoprint.app) */
   getBackendBaseUrl: () => string;
   /** Optional explicit health check URL override (e.g. from AGENT_HEALTH_CHECK_URL env) */
   healthCheckUrlOverride?: string;
@@ -295,18 +299,13 @@ export class ConnectivityService {
       }
     }
 
-    const rawBase = (this.options.getBackendBaseUrl() || 'https://easytoprint.devpixel.space')
-      .trim()
-      .replace(/\/+$/, '');
-    const normalizedBase = /^https?:\/\/printflow\.devpixel\.space$/i.test(rawBase)
-      ? 'https://easytoprint.devpixel.space'
-      : rawBase;
+    const normalizedBase = normalizeAgentServerUrl(this.options.getBackendBaseUrl());
 
     try {
       const base = new URL(normalizedBase);
       return `${base.origin}/api/health`;
     } catch {
-      return 'https://easytoprint.devpixel.space/api/health';
+      return `${getDefaultAgentServerUrl()}/api/health`;
     }
   }
 
@@ -334,7 +333,7 @@ export class ConnectivityService {
     }
 
     // Final fallback: try the configured HTTPS EasyToPrint backend directly in case corporate firewalls
-    // block Google/Cloudflare generate_204 endpoints while allowing easytoprint.devpixel.space
+    // block Google/Cloudflare generate_204 endpoints while allowing the EasyToPrint backend domain.
     const healthUrl = this.resolveBackendHealthUrl();
     if (healthUrl.startsWith('https://')) {
       const backendDirect = await executeHttpProbe(healthUrl, this.probeTimeoutMs, signal, 'GET');

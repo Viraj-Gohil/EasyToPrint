@@ -23,6 +23,7 @@ import { DevicePreferencesView } from './components/DevicePages';
 import { StartupLoaderScreen } from './components/StartupLoaderScreen';
 import { OfflineBlockingScreen } from './components/OfflineBlockingScreen';
 import { filterPhysicalPrinters } from './utils/printerFilter';
+import { getDefaultAgentServerUrl } from '../shared/agentDomainConfig';
 import {
   Activity,
   CircleHelp,
@@ -58,7 +59,7 @@ const INITIAL_CONNECTIVITY_SNAPSHOT: ConnectivitySnapshot = {
 };
 
 const DEFAULT_CONFIG: AgentConfig = {
-  serverUrl: 'https://easytoprint.devpixel.space',
+  serverUrl: getDefaultAgentServerUrl(),
   shopId: '',
   shopSlug: '',
   agentId: '',

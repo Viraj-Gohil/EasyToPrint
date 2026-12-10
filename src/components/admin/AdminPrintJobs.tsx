@@ -11,9 +11,11 @@ import {
   TableHead,
   TableCell
 } from '../ui/Table';
+import { useQueueJobMotion } from '../../hooks/useQueueJobMotion';
 
 export const AdminPrintJobs: React.FC = () => {
   const { printJobs, shops } = useApp();
+  const { newlyArrivedIds, statusChangedIds } = useQueueJobMotion(printJobs);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedShop, setSelectedShop] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'QUEUED' | 'PRINTING' | 'COMPLETED' | 'FAILED'>('ALL');
@@ -137,11 +139,20 @@ export const AdminPrintJobs: React.FC = () => {
                 </TableCell>
               </TableRow>
             ) : (
-              filteredJobs.map((job) => {
+              filteredJobs.map((job, idx) => {
                 const firstFile = job.files[0];
+                const isNewlyArrived = newlyArrivedIds.has(job.id);
+                const isStatusChanged = statusChangedIds.has(job.id);
+                const enterDelayMs = isNewlyArrived ? 0 : Math.min(idx, 6) * 24;
+                const transitionClass = isStatusChanged ? 'etp-status-transition' : undefined;
+
                 return (
-                  <TableRow key={job.id}>
-                    <TableCell className="font-mono font-semibold text-[#008F25]">
+                  <TableRow
+                    key={`${statusFilter}-${job.id}`}
+                    style={enterDelayMs > 0 ? { animationDelay: `${enterDelayMs}ms` } : undefined}
+                    className={isNewlyArrived ? 'etp-queue-row-arrival' : 'etp-queue-row-enter'}
+                  >
+                    <TableCell className="font-mono font-semibold text-[#008F25] tabular-nums">
                       {job.id}
                     </TableCell>
 
@@ -167,23 +178,27 @@ export const AdminPrintJobs: React.FC = () => {
                       </div>
                     </TableCell>
 
-                    <TableCell className="font-mono font-semibold text-slate-900">
+                    <TableCell className="font-mono font-semibold text-slate-900 tabular-nums">
                       ₹{job.totalAmount.toFixed(2)}
                     </TableCell>
 
                     <TableCell>
-                      {job.printStatus === 'COMPLETED' ? (
-                        <Chip variant="success" size="sm" dot>COMPLETED</Chip>
-                      ) : job.printStatus === 'PRINTING' || job.printStatus === 'DOWNLOADING' ? (
-                        <Chip variant="special" size="sm" dot className="animate-pulse">{job.printStatus}</Chip>
-                      ) : job.printStatus === 'QUEUED' || job.printStatus === 'ASSIGNED' ? (
-                        <Chip variant="warning" size="sm" dot>{job.printStatus}</Chip>
-                      ) : (
-                        <Chip variant="danger" size="sm" dot>{job.printStatus}</Chip>
-                      )}
+                      <div key={`${job.id}-${job.printStatus}`}>
+                        {job.printStatus === 'COMPLETED' ? (
+                          <Chip variant="success" size="sm" dot className={transitionClass}>COMPLETED</Chip>
+                        ) : job.printStatus === 'PRINTING' || job.printStatus === 'DOWNLOADING' || job.printStatus === 'SUBMITTED_TO_SPOOLER' ? (
+                          <Chip variant="special" size="sm" dot pulse="active" className={transitionClass}>{job.printStatus}</Chip>
+                        ) : job.printStatus === 'QUEUED' || job.printStatus === 'ASSIGNED' ? (
+                          <Chip variant="warning" size="sm" dot pulse="waiting" className={transitionClass}>{job.printStatus}</Chip>
+                        ) : job.printStatus === 'REQUIRES_ATTENTION' || job.printStatus === 'AWAITING_RECONCILIATION' || job.printStatus === 'PRINT_INTERRUPTED' ? (
+                          <Chip variant="danger" size="sm" dot pulse="attention" className={transitionClass}>{job.printStatus}</Chip>
+                        ) : (
+                          <Chip variant="danger" size="sm" dot className={transitionClass}>{job.printStatus}</Chip>
+                        )}
+                      </div>
                     </TableCell>
 
-                    <TableCell className="text-right font-mono text-slate-500 text-[11px]">
+                    <TableCell className="text-right font-mono text-slate-500 text-[11px] tabular-nums">
                       {new Date(job.createdAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                     </TableCell>
                   </TableRow>

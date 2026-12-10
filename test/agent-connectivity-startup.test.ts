@@ -16,12 +16,12 @@ async function testScenario1LaunchWithInternetOn() {
   let workspacePreparedCount = 0;
 
   const service = new ConnectivityService({
-    getBackendBaseUrl: () => 'https://easytoprint.devpixel.space',
+    getBackendBaseUrl: () => 'https://easytoprint.app',
     onlineMonitorIntervalMs: 60_000,
     offlineRetryIntervalMs: 60_000,
     internetProbe: async () => ({ ok: true, statusCode: 204 }),
     backendProbe: async (url) => {
-      assert.equal(url, 'https://easytoprint.devpixel.space/api/health');
+      assert.equal(url, 'https://easytoprint.app/api/health');
       return { ok: true, statusCode: 200 };
     },
     onPrepareWorkspace: async ({ isInitialStartup, reportProgress }) => {
@@ -58,7 +58,7 @@ async function testScenario2And3LaunchOfflineAndManualRetrySingleFlight() {
   let workspacePreparedCount = 0;
 
   const service = new ConnectivityService({
-    getBackendBaseUrl: () => 'https://easytoprint.devpixel.space',
+    getBackendBaseUrl: () => 'https://easytoprint.app',
     onlineMonitorIntervalMs: 60_000,
     offlineRetryIntervalMs: 60_000,
     internetProbe: async () => {
@@ -101,7 +101,7 @@ async function testScenario4AutoRecoveryWhenInternetTurnsOn() {
   const phasesAfterRecovery: StartupPhase[] = [];
 
   const service = new ConnectivityService({
-    getBackendBaseUrl: () => 'https://easytoprint.devpixel.space',
+    getBackendBaseUrl: () => 'https://easytoprint.app',
     onlineMonitorIntervalMs: 60_000,
     offlineRetryIntervalMs: 60, // Fast automatic recovery timer for deterministic test
     internetProbe: async (): Promise<ProbeResult> =>
@@ -148,7 +148,7 @@ async function testScenario5And6RuntimeDisconnectAndReconnectPreservesState() {
   const localQueuedJobs = ['JOB-001', 'JOB-002'];
 
   const service = new ConnectivityService({
-    getBackendBaseUrl: () => 'https://easytoprint.devpixel.space',
+    getBackendBaseUrl: () => 'https://easytoprint.app',
     onlineMonitorIntervalMs: 60_000,
     offlineRetryIntervalMs: 60_000,
     internetProbe: async (): Promise<ProbeResult> =>
@@ -197,7 +197,7 @@ async function testScenario7RestartRunsVerificationAgain() {
   const createFreshSession = () => {
     let probeCount = 0;
     const svc = new ConnectivityService({
-      getBackendBaseUrl: () => 'https://easytoprint.devpixel.space',
+      getBackendBaseUrl: () => 'https://easytoprint.app',
       onlineMonitorIntervalMs: 60_000,
       offlineRetryIntervalMs: 60_000,
       internetProbe: async () => {
@@ -233,7 +233,7 @@ async function testScenario8CloseDuringLoadingAbortsCleanly() {
   let stopped = false;
 
   const service = new ConnectivityService({
-    getBackendBaseUrl: () => 'https://easytoprint.devpixel.space',
+    getBackendBaseUrl: () => 'https://easytoprint.app',
     onlineMonitorIntervalMs: 60_000,
     offlineRetryIntervalMs: 60_000,
     internetProbe: (signal) =>

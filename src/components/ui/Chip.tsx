@@ -5,6 +5,7 @@ export interface ChipProps extends React.HTMLAttributes<HTMLSpanElement> {
   variant?: 'default' | 'success' | 'danger' | 'warning' | 'special' | 'muted';
   size?: 'sm' | 'md';
   dot?: boolean;
+  pulse?: 'active' | 'waiting' | 'attention' | false;
 }
 
 export const Chip: React.FC<ChipProps> = ({
@@ -13,6 +14,7 @@ export const Chip: React.FC<ChipProps> = ({
   variant = 'default',
   size = 'md',
   dot = false,
+  pulse = false,
   ...props
 }) => {
   const variantStyles = {
@@ -41,18 +43,32 @@ export const Chip: React.FC<ChipProps> = ({
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 font-medium rounded-md border font-mono select-none',
+        'inline-flex items-center gap-1.5 font-medium rounded-md border font-mono select-none transition-colors duration-200',
         variantStyles[variant],
         sizeStyles[size],
+        pulse === 'active' && 'etp-status-badge-active',
         className
       )}
       {...props}
     >
       {dot && (
-        <span
-          className={cn('w-1.5 h-1.5 rounded-full shrink-0', dotStyles[variant])}
-          aria-hidden="true"
-        />
+        <span className="relative inline-flex w-2 h-2 items-center justify-center shrink-0" aria-hidden="true">
+          {(pulse === 'active' || pulse === 'attention') && (
+            <span
+              className={cn(
+                'absolute inset-0 rounded-full etp-status-ping',
+                dotStyles[variant]
+              )}
+            />
+          )}
+          <span
+            className={cn(
+              'relative w-1.5 h-1.5 rounded-full',
+              dotStyles[variant],
+              pulse === 'waiting' && 'etp-status-breathe'
+            )}
+          />
+        </span>
       )}
       <span>{children}</span>
     </span>

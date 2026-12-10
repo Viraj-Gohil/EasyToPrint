@@ -22,6 +22,7 @@ import {
 import { PrinterConfigModal } from './PrinterConfigModal.js';
 import { PrinterDriverSetupModal } from './PrinterDriverSetupModal.js';
 import { filterPhysicalPrinters, isVirtualPrinter } from '../utils/printerFilter';
+import { buildAgentPortalUrl } from '../../shared/agentDomainConfig';
 
 interface PrintersViewProps {
   printers: DiscoveredPrinter[];
@@ -283,8 +284,7 @@ export const PrintersView: React.FC<PrintersViewProps> = ({
           <button
             type="button"
             onClick={() => {
-              const server = (config.serverUrl || 'https://easytoprint.devpixel.space').replace(/\/+$/, '');
-              const url = `${server}/shop/subscription`;
+              const url = buildAgentPortalUrl(config.serverUrl, '/shop/subscription');
               if (window.electronAgentAPI?.openExternal) {
                 window.electronAgentAPI.openExternal(url);
               } else {

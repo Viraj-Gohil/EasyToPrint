@@ -489,11 +489,14 @@ export function isOriginAllowed(originHeader: string | undefined, hostHeader: st
       return true;
     }
 
-    // Allow custom production domain easytoprint.devpixel.space and preview subdomains
+    // Allow official production domain easytoprint.app, transition legacy domain, and preview subdomains
     if (
+      originUrl.hostname === 'easytoprint.app' ||
+      originUrl.hostname === 'www.easytoprint.app' ||
+      originUrl.hostname.endsWith('.easytoprint.app') ||
       originUrl.hostname === 'easytoprint.devpixel.space' ||
+      originUrl.hostname === 'www.easytoprint.devpixel.space' ||
       originUrl.hostname === 'printflow.devpixel.space' ||
-      originUrl.hostname.endsWith('.devpixel.space') ||
       originUrl.hostname.endsWith('.run.app') ||
       originUrl.hostname.endsWith('.aistudio.google') ||
       originUrl.hostname.endsWith('.googleusercontent.com') ||

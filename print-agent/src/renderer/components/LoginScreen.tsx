@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Printer, Eye, EyeOff, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
+import { getDefaultAgentServerUrl, normalizeAgentServerUrl } from '../../shared/agentDomainConfig';
 
 export interface LoginScreenProps {
   onPair: (data: {
@@ -16,7 +17,7 @@ export interface LoginScreenProps {
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   onPair,
   defaultShopId = '',
-  serverUrl = 'https://easytoprint.devpixel.space',
+  serverUrl = getDefaultAgentServerUrl(),
   onSuccess
 }) => {
   const [shopId, setShopId] = useState(defaultShopId);
@@ -95,13 +96,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setConnectionStage('Validating credentials...');
 
     try {
-      let effectiveServer = (serverUrl || 'https://easytoprint.devpixel.space').trim().replace(/\/+$/, '');
-      if (!effectiveServer.startsWith('http://') && !effectiveServer.startsWith('https://')) {
-        effectiveServer = `https://${effectiveServer}`;
-      }
-      if (/^https?:\/\/printflow\.devpixel\.space$/i.test(effectiveServer)) {
-        effectiveServer = 'https://easytoprint.devpixel.space';
-      }
+      const effectiveServer = normalizeAgentServerUrl(serverUrl);
 
       let detectedDeviceName = 'EasyToPrint Counter';
       if (window.electronAgentAPI?.getHostname) {

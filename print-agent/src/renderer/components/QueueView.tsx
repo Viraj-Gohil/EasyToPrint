@@ -1,7 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { DiscoveredPrinter, PrintJobItem, PrinterQueueState, PlanEntitlements, AgentConfig } from '../types/agent';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { DiscoveredPrinter, PrintJobItem, PlanEntitlements, AgentConfig } from '../types/agent';
 import { JobStatusBadge } from './StatusBadge';
-import { filterPhysicalPrinters, isVirtualPrinter } from '../utils/printerFilter';
+import { filterPhysicalPrinters } from '../utils/printerFilter';
+import { useMultiPrinterQueue } from '../hooks/useMultiPrinterQueue';
+import { MultiPrinterQueueDashboard } from './queue';
+import { buildAgentPortalUrl } from '../../shared/agentDomainConfig';
 import {
   AlertTriangle,
   FileText,
@@ -61,34 +64,21 @@ export const QueueView: React.FC<QueueViewProps> = ({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [copiedJobId, setCopiedJobId] = useState<string | null>(null);
 
-  // Multi-Printer Queue States from Electron Main Process
-  const [printerQueues, setPrinterQueues] = useState<PrinterQueueState[]>([]);
+  const refreshKey = `${config?.selectedPrinterName || ''}|${(config?.registeredPrinterNames || []).join(',')}`;
 
-  const fetchPrinterQueues = async () => {
-    if (window.electronAgentAPI?.getPrinterQueues) {
-      try {
-        const queues = await window.electronAgentAPI.getPrinterQueues();
-        setPrinterQueues((queues || []).filter((q) => !isVirtualPrinter(q.printerName)));
-      } catch (err) {
-        console.error('Failed fetching printer queues:', err);
-      }
-    }
-  };
-
-  useEffect(() => {
-    void fetchPrinterQueues();
-
-    if (window.electronAgentAPI?.onQueueStateChanged) {
-      const unsubscribe = window.electronAgentAPI.onQueueStateChanged((queues) => {
-        setPrinterQueues((queues || []).filter((q) => !isVirtualPrinter(q.printerName)));
-      });
-      return () => unsubscribe();
-    }
-  }, []);
-
-  useEffect(() => {
-    void fetchPrinterQueues();
-  }, [printers, config?.selectedPrinterName, config?.registeredPrinterNames?.join(',')]);
+  const {
+    printerQueues,
+    newlyArrivedJobIds,
+    isLoading: isQueuesLoading,
+    error: queuesError,
+    refreshQueues: fetchPrinterQueues,
+    pausePrinter,
+    resumePrinter
+  } = useMultiPrinterQueue({
+    printers,
+    jobs,
+    refreshKey
+  });
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -160,15 +150,16 @@ export const QueueView: React.FC<QueueViewProps> = ({
     }
   };
 
-  const togglePausePrinter = async (printerName: string, isCurrentlyPaused: boolean) => {
-    if (!window.electronAgentAPI) return;
-    if (isCurrentlyPaused) {
-      await window.electronAgentAPI.resumePrinterQueue(printerName);
-    } else {
-      await window.electronAgentAPI.pausePrinterQueue(printerName);
-    }
-    await fetchPrinterQueues();
-  };
+  const togglePausePrinter = useCallback(
+    async (printerName: string, isCurrentlyPaused: boolean) => {
+      if (isCurrentlyPaused) {
+        await resumePrinter(printerName);
+      } else {
+        await pausePrinter(printerName);
+      }
+    },
+    [pausePrinter, resumePrinter]
+  );
 
   const handleCopy = async (id: string) => {
     if (window.electronAgentAPI?.copyText) {
@@ -180,21 +171,27 @@ export const QueueView: React.FC<QueueViewProps> = ({
     setTimeout(() => setCopiedJobId(null), 2000);
   };
 
-  const retry = (job: PrintJobItem) => {
-    if (
-      job.retrySafe &&
-      window.confirm(`Retry job ${job.id}? The agent confirmed no physical pages were printed.`)
-    ) {
-      onReprintJob(job.id);
-    }
-  };
+  const retry = useCallback(
+    (job: PrintJobItem) => {
+      if (
+        job.retrySafe &&
+        window.confirm(`Retry job ${job.id}? The agent confirmed no physical pages were printed.`)
+      ) {
+        onReprintJob(job.id);
+      }
+    },
+    [onReprintJob]
+  );
 
-  const cancelJobConfirm = (jobId: string) => {
-    if (window.confirm(`Cancel waiting job ${jobId}? It will be removed from the printer queue.`)) {
-      onCancelJob(jobId);
-      void fetchPrinterQueues();
-    }
-  };
+  const cancelJobConfirm = useCallback(
+    (jobId: string) => {
+      if (window.confirm(`Cancel waiting job ${jobId}? It will be removed from the printer queue.`)) {
+        onCancelJob(jobId);
+        void fetchPrinterQueues();
+      }
+    },
+    [onCancelJob, fetchPrinterQueues]
+  );
 
   return (
     <section className="space-y-6 animate-fade-in font-sans">
@@ -331,8 +328,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const server = (config?.serverUrl || 'https://easytoprint.devpixel.space').replace(/\/+$/, '');
-                  const url = `${server}/shop/subscription`;
+                  const url = buildAgentPortalUrl(config?.serverUrl, '/shop/subscription');
                   if (window.electronAgentAPI?.openExternal) {
                     window.electronAgentAPI.openExternal(url);
                   } else {
@@ -403,239 +399,20 @@ export const QueueView: React.FC<QueueViewProps> = ({
       </div>
 
       {/* ========================================================================= */}
-      {/* MODE 1: PRINTER QUEUE PANELS GRID                                        */}
+      {/* MODE 1: LIVE ANIMATED MULTI-PRINTER VERTICAL QUEUES                       */}
       {/* ========================================================================= */}
       {viewMode === 'MULTI_PRINTER' && (
-        <div className="space-y-6">
-          {printerQueues.length === 0 ? (
-            <div className="pf-card p-12 text-center border border-[#E1E7E1] dark:border-slate-800 bg-white dark:bg-[#131D33] rounded-[10px] shadow-card space-y-3">
-              <Printer className="w-10 h-10 text-[#848D86] mx-auto stroke-[1.5]" />
-              <h3 className="text-sm font-bold text-[#111111] dark:text-white">No Printers Registered</h3>
-              <p className="text-xs text-[#646B65] dark:text-slate-400 max-w-md mx-auto">
-                Go to the <strong>Printers Tab</strong> to scan and register physical Windows printers. Each registered printer automatically receives its own isolated print queue.
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {printerQueues.map((pq) => {
-                const isPaused = pq.isQueuePaused;
-                const activeJob = pq.currentJob;
-                const waitingList = pq.waitingQueue || [];
-
-                return (
-                  <div
-                    key={pq.printerName}
-                    className={`pf-card border rounded-[10px] overflow-hidden shadow-card transition-all ${
-                      isPaused
-                        ? 'border-[#FDE68A] dark:border-amber-800/60 bg-[#FFFBEB]/30'
-                        : activeJob
-                          ? 'border-[#BCEAC4] dark:border-emerald-800/80 bg-white dark:bg-[#131D33]'
-                          : 'border-[#E1E7E1] dark:border-slate-800 bg-white dark:bg-[#131D33]'
-                    }`}
-                  >
-                    {/* 5. PRINTER QUEUE PANEL HEADER */}
-                    <div className="p-4 bg-[#F0F4F1] dark:bg-slate-900/80 border-b border-[#E1E7E1] dark:border-slate-800 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div
-                          className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 font-bold ${
-                            !pq.isOnline
-                              ? 'bg-slate-200 dark:bg-slate-800 text-slate-500'
-                              : isPaused
-                                ? 'bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]'
-                                : activeJob
-                                  ? 'bg-[#E8F8EC] text-[#008F25] border border-[#BCEAC4]'
-                                  : 'bg-[#E8F8EC] text-[#008F25]'
-                          }`}
-                        >
-                          <Printer className="w-4 h-4" />
-                        </div>
-
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <h3 className="text-sm font-bold text-[#111111] dark:text-white truncate" title={pq.displayName}>
-                              {pq.displayName}
-                            </h3>
-                            <span className="text-[11px] font-mono text-[#646B65] dark:text-slate-400 bg-[#E1E7E1]/50 dark:bg-slate-800 px-1.5 py-0.5 rounded shrink-0">
-                              {pq.physicalDeviceId.slice(0, 14)}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2 mt-0.5 text-xs text-[#646B65] dark:text-slate-400">
-                            <span>{pq.capabilities.supportsColor ? 'Color' : 'Monochrome'}</span>
-                            <span>·</span>
-                            <span>{pq.capabilities.paperSizes.join(', ')}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Status Badge & Pause/Resume Toggle Button */}
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span
-                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1.5 ${
-                            !pq.isOnline
-                              ? 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                              : isPaused
-                                ? 'bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]'
-                                : activeJob
-                                  ? 'bg-[#E8F8EC] text-[#008F25] border border-[#BCEAC4]'
-                                  : 'bg-[#E8F8EC] text-[#008F25]'
-                          }`}
-                        >
-                          <span
-                            className={`w-2 h-2 rounded-full ${
-                              !pq.isOnline
-                                ? 'bg-slate-500'
-                                : isPaused
-                                  ? 'bg-[#E6A000]'
-                                  : activeJob
-                                    ? 'bg-[#00B32D] animate-pulse'
-                                    : 'bg-[#00B32D]'
-                            }`}
-                          />
-                          <span>
-                            {!pq.isOnline ? 'OFFLINE' : isPaused ? 'PAUSED' : activeJob ? 'PRINTING' : 'READY'}
-                          </span>
-                        </span>
-
-                        <button
-                          type="button"
-                          onClick={() => togglePausePrinter(pq.printerName, isPaused)}
-                          className={`px-2.5 py-1.5 rounded-md border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
-                            isPaused
-                              ? 'bg-[#00B32D] text-white border-[#00B32D] hover:bg-[#008F25]'
-                              : 'bg-white dark:bg-slate-800 text-[#B45309] border-[#FDE68A] hover:bg-[#FFFBEB]'
-                          }`}
-                          title={isPaused ? 'Resume printing queue' : 'Pause queue temporarily'}
-                        >
-                          {isPaused ? (
-                            <>
-                              <Play className="w-3.5 h-3.5 fill-current" />
-                              <span>Resume</span>
-                            </>
-                          ) : (
-                            <>
-                              <Pause className="w-3.5 h-3.5 fill-current" />
-                              <span>Pause</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="p-4 space-y-4 text-xs">
-                      {/* Current Printing Section */}
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between text-[#646B65] dark:text-slate-400 font-semibold text-[12px]">
-                          <span>Currently Printing</span>
-                          {activeJob && (
-                            <span className="text-[#00B32D] font-mono font-bold flex items-center gap-1">
-                              <Activity className="w-3 h-3 animate-spin" /> Live Job
-                            </span>
-                          )}
-                        </div>
-
-                        {activeJob ? (
-                          <div className="p-3.5 bg-[#E8F8EC]/50 dark:bg-emerald-950/20 rounded-lg border border-[#BCEAC4] dark:border-emerald-800/60 space-y-2">
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <span className="font-bold text-[#111111] dark:text-white text-xs truncate block">
-                                  {activeJob.files[0]?.fileName || 'Document.pdf'}
-                                </span>
-                                <div className="flex items-center gap-2 text-[11px] text-[#646B65] dark:text-slate-400 font-mono mt-0.5">
-                                  <span>ID: {activeJob.id}</span>
-                                  <span>·</span>
-                                  <span>Order #{activeJob.orderCode}</span>
-                                </div>
-                              </div>
-                              <JobStatusBadge status={activeJob.printStatus} />
-                            </div>
-
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1.5 border-t border-[#BCEAC4]/60 text-[#646B65] dark:text-slate-300">
-                              <span>
-                                {activeJob.files.reduce((a, f) => a + (f.pageCount || 1) * (f.copies || 1), 0)} total pages (
-                                {activeJob.files[0]?.paperSize || 'A4'} · {activeJob.files[0]?.colorMode || 'BW'})
-                              </span>
-                              {activeJob.spoolerJobId && (
-                                <span className="font-mono bg-[#E8F8EC] text-[#008F25] px-1.5 py-0.5 rounded font-bold">
-                                  Spooler ID: #{activeJob.spoolerJobId}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="p-3 bg-[#F0F4F1] dark:bg-slate-900/40 rounded-lg border border-dashed border-[#E1E7E1] dark:border-slate-800 text-[#848D86] text-center text-xs py-4">
-                            No active job currently printing.
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Waiting Queue Section */}
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between text-[#646B65] dark:text-slate-400 font-semibold text-[12px]">
-                          <span>Waiting Queue ({waitingList.length})</span>
-                          <span className="text-[11px] text-[#848D86]">Ordered FIFO</span>
-                        </div>
-
-                        {waitingList.length === 0 ? (
-                          <div className="p-3 bg-[#F0F4F1] dark:bg-slate-900/40 rounded-lg text-[#848D86] text-center text-xs">
-                            Queue is empty.
-                          </div>
-                        ) : (
-                          <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
-                            {waitingList.map((item) => {
-                              const wJob = item.job;
-                              const file = wJob.files[0];
-                              const pages = wJob.files.reduce((a, f) => a + (f.pageCount || 1) * (f.copies || 1), 0);
-
-                              return (
-                                <div
-                                  key={wJob.id}
-                                  className="p-2.5 bg-white dark:bg-slate-900 rounded-lg border border-[#E1E7E1] dark:border-slate-800 flex items-center justify-between gap-3 text-xs hover:border-[#C8D1C8] transition-colors"
-                                >
-                                  <div className="flex items-center gap-2.5 min-w-0">
-                                    <span className="w-6 h-6 rounded-md bg-[#FFFBEB] text-[#B45309] font-bold font-mono text-[11px] flex items-center justify-center shrink-0">
-                                      #{item.queuePosition}
-                                    </span>
-                                    <div className="min-w-0">
-                                      <span className="font-bold text-[#111111] dark:text-white truncate block max-w-[180px]" title={file?.fileName || 'Document.pdf'}>
-                                        {file?.fileName || 'Document.pdf'}
-                                      </span>
-                                      <span className="text-[11px] text-[#646B65] dark:text-slate-400 font-mono block">
-                                        ID: {wJob.id} · {pages} pages ({file?.colorMode || 'BW'})
-                                      </span>
-                                    </div>
-                                  </div>
-
-                                  <div className="flex items-center gap-2 shrink-0">
-                                    <JobStatusBadge status={wJob.printStatus} />
-                                    <button
-                                      type="button"
-                                      onClick={() => cancelJobConfirm(wJob.id)}
-                                      className="p-1 rounded text-[#848D86] hover:text-[#DC2626] cursor-pointer"
-                                      title="Cancel waiting job"
-                                    >
-                                      <X className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Card Footer Summary */}
-                      <div className="pt-2 border-t border-[#E1E7E1] dark:border-slate-800 flex items-center justify-between text-[11px] text-[#646B65] dark:text-slate-400 font-mono">
-                        <span>Completed: {pq.completedCount}</span>
-                        <span>Failed: {pq.failedCount}</span>
-                        <span>Status: {pq.status}</span>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        <MultiPrinterQueueDashboard
+          printerQueues={printerQueues}
+          newlyArrivedJobIds={newlyArrivedJobIds}
+          isLoading={isQueuesLoading}
+          error={queuesError}
+          onTogglePause={togglePausePrinter}
+          onInspectJob={setSelectedJob}
+          onCancelJob={cancelJobConfirm}
+          onRetryJob={retry}
+          onRefresh={refresh}
+        />
       )}
 
       {/* ========================================================================= */}

@@ -1,8 +1,9 @@
 import { ADMIN_BASE_PATH } from './adminConfig.js';
 import { BLOG_POSTS, BlogPost, getBlogPostBySlug } from './blogData.js';
 import { FEATURE_LANDING_PAGES, FeatureLandingPageData } from './featurePagesData.js';
+import { getCanonicalSiteUrl } from './domainConfig.js';
 
-export const CANONICAL_DOMAIN = 'https://easytoprint.devpixel.space';
+export const CANONICAL_DOMAIN = getCanonicalSiteUrl();
 export const OG_IMAGE_URL = `${CANONICAL_DOMAIN}/assets/easytoprint-og-card.png`;
 export const DEFAULT_OG_IMAGE_ALT = 'EasyToPrint – Print Shop Management Software in India';
 export const LOGO_IMAGE_URL = `${CANONICAL_DOMAIN}/assets/easytoprint-logo.png`;
@@ -461,6 +462,7 @@ export const PRIVATE_NOINDEX_PREFIXES = [
   '/admin',
   '/shop',
   '/dashboard',
+  '/agent',
   '/customer',
   '/track-print',
   '/s/',
@@ -470,7 +472,7 @@ export const PRIVATE_NOINDEX_PREFIXES = [
 export function isPrivateNoIndexPath(pathname: string): boolean {
   const clean = normalizePathname(pathname);
   return PRIVATE_NOINDEX_PREFIXES.some(
-    (prefix) => clean === prefix || clean.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`) || clean.startsWith(prefix)
+    (prefix) => clean === prefix || clean.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`)
   );
 }
 
@@ -708,6 +710,7 @@ export function buildRobotsTxt(): string {
     'Allow: /refund-policy',
     'Allow: /assets/',
     '',
+    '# Private application, authentication, agent, customer upload & API routes',
     'Disallow: /admin',
     'Disallow: /admin/',
     'Disallow: /shop',
@@ -717,10 +720,14 @@ export function buildRobotsTxt(): string {
     'Disallow: /auth',
     'Disallow: /auth/',
     'Disallow: /login',
+    'Disallow: /login/',
     'Disallow: /register',
+    'Disallow: /register/',
     'Disallow: /signup',
     'Disallow: /forgot-password',
     'Disallow: /reset-password',
+    'Disallow: /agent',
+    'Disallow: /agent/',
     'Disallow: /customer',
     'Disallow: /customer/',
     'Disallow: /track-print',
@@ -728,6 +735,7 @@ export function buildRobotsTxt(): string {
     'Disallow: /print/',
     'Disallow: /api/',
     '',
+    '# Sitemap location',
     `Sitemap: ${CANONICAL_DOMAIN}/sitemap.xml`,
     ''
   ].join('\n');

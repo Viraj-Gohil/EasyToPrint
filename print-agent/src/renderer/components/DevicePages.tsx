@@ -33,6 +33,7 @@ import {
 import { useTheme } from '../context/ThemeContext';
 import { AgentStatusBadge } from './StatusBadge';
 import { PlanEntitlements } from '../types/agent';
+import { buildAgentPortalUrl } from '../../shared/agentDomainConfig';
 import {
   FormField,
   ReadOnlyField,
@@ -600,8 +601,7 @@ export const DevicePreferencesView: React.FC<DevicePreferencesViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const server = (config.serverUrl || 'https://easytoprint.devpixel.space').replace(/\/+$/, '');
-                      const portalUrl = `${server}/shop/subscription`;
+                      const portalUrl = buildAgentPortalUrl(config.serverUrl, '/shop/subscription');
                       if (window.electronAgentAPI?.openExternal) {
                         window.electronAgentAPI.openExternal(portalUrl);
                       } else {

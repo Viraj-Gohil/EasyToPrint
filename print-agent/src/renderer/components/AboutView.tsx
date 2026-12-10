@@ -13,6 +13,7 @@ import {
   X
 } from 'lucide-react';
 import packageMetadata from '../../../package.json';
+import { normalizeAgentServerUrl } from '../../shared/agentDomainConfig';
 
 export interface AboutViewProps {
   config?: AgentConfig;
@@ -151,7 +152,7 @@ export const AboutView: React.FC<AboutViewProps> = ({
 
   const appVersion = packageMetadata.version || '1.4.2';
   const shopName = config?.shopDetails?.name || (config?.shopId ? `Shop (${config.shopId})` : 'Main Counter Station');
-  const targetServerUrl = (serverUrl || config?.serverUrl || 'https://easytoprint.devpixel.space').replace(/\/+$/, '');
+  const targetServerUrl = normalizeAgentServerUrl(serverUrl || config?.serverUrl);
 
   return (
     <div className="space-y-6 animate-fade-in pb-12 font-['Manrope',sans-serif]">

@@ -21,6 +21,13 @@ import {
   normalizePathname
 } from './src/lib/seoConfig.js';
 import { BLOG_POSTS } from './src/lib/blogData.js';
+import {
+  TRANSITION_ALLOWED_ORIGINS,
+  getCanonicalSiteUrl,
+  getActiveRazorpayWebhookUrl,
+  getRecommendedRazorpayWebhookUrl,
+  shouldRedirectToCanonicalHost
+} from './src/lib/domainConfig.js';
 
 try {
   dns.setDefaultResultOrder('ipv4first');
@@ -187,16 +194,14 @@ const CSRF_SECRET = process.env.CSRF_SECRET || crypto.randomBytes(32).toString('
 const STORAGE_SIGN_SECRET = process.env.STORAGE_SIGN_SECRET || crypto.randomBytes(32).toString('hex');
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'etp.ctrl9x4k@easytoprint.in').trim().toLowerCase();
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'K9#mP4$vX8!qL2@zR7&nW5';
-const envOrigins = (process.env.CORS_ALLOWED_ORIGINS || process.env.FRONTEND_URL || '')
+const envOrigins = (process.env.APP_BASE_URL || '')
   .split(',')
-  .map((o) => o.trim())
+  .map((o) => o.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
 const ALLOWED_ORIGINS = Array.from(new Set([
-  'https://easytoprint.devpixel.space',
-  'http://easytoprint.devpixel.space',
-  'https://printflow.devpixel.space',
-  'http://printflow.devpixel.space',
+  getCanonicalSiteUrl(),
+  ...TRANSITION_ALLOWED_ORIGINS,
   ...envOrigins
 ]));
 
@@ -250,7 +255,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://api.razorpay.com https://*.razorpay.com https://cdnjs.cloudflare.com https://www.googletagmanager.com; worker-src 'self' blob: https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://*.razorpay.com https://easytoprint.devpixel.space https://www.google-analytics.com; connect-src 'self' https://*.devpixel.space https://*.run.app https://api.razorpay.com https://*.razorpay.com https://lumberjack.razorpay.com https://cdnjs.cloudflare.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com; frame-src 'self' https://api.razorpay.com https://*.razorpay.com https://checkout.razorpay.com; object-src 'none'; base-uri 'self'; form-action 'self';"
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://api.razorpay.com https://*.razorpay.com https://cdnjs.cloudflare.com https://www.googletagmanager.com; worker-src 'self' blob: https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://*.razorpay.com https://easytoprint.app https://*.easytoprint.app https://easytoprint.devpixel.space https://www.google-analytics.com; connect-src 'self' https://easytoprint.app https://*.easytoprint.app https://easytoprint.devpixel.space https://*.run.app https://api.razorpay.com https://*.razorpay.com https://lumberjack.razorpay.com https://cdnjs.cloudflare.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com; frame-src 'self' https://api.razorpay.com https://*.razorpay.com https://checkout.razorpay.com; object-src 'none'; base-uri 'self'; form-action 'self';"
   );
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
@@ -312,6 +317,20 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   }
 
   next();
+});
+
+// Explicit early public crawler endpoints (/robots.txt & /sitemap.xml)
+// Served before auth/session/maintenance middleware to guarantee HTTP 200 with zero redirects or DB dependency.
+app.get('/robots.txt', (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  return res.status(200).send(buildRobotsTxt());
+});
+
+app.get('/sitemap.xml', (_req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  return res.status(200).send(buildSitemapXml());
 });
 
 // Middleware for parsing JSON requests with 55MB cap to support secure file uploads
@@ -2699,7 +2718,7 @@ async function sendPasswordResetEmailViaResend(toEmail: string, resetLink: strin
     return false;
   }
 
-  const fromEmail = process.env.EMAIL_FROM || 'PrintFlow Support <support@update.devpixel.space>';
+  const fromEmail = process.env.EMAIL_FROM || 'EasyToPrint Support <support@update.devpixel.space>';
 
   // Resend free tier test accounts only allow sending to the account owner email (tayvi79@gmail.com) when using onboarding@resend.dev
   const testAccountOwnerEmail = 'tayvi79@gmail.com';
@@ -2708,43 +2727,45 @@ async function sendPasswordResetEmailViaResend(toEmail: string, resetLink: strin
     return false;
   }
 
+  const canonicalSiteUrl = getCanonicalSiteUrl();
+
   try {
     const htmlContent = `
       <!DOCTYPE html>
       <html>
         <head>
           <meta charset="utf-8">
-          <title>Reset Your PrintFlow Password</title>
+          <title>Reset Your EasyToPrint Password</title>
         </head>
-        <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; color: #1e293b; padding: 32px 16px; margin: 0;">
-          <div style="max-width: 500px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 32px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
+        <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #F7F8F7; color: #111111; padding: 32px 16px; margin: 0;">
+          <div style="max-width: 500px; margin: 0 auto; background: #ffffff; border: 1px solid #E1E7E1; border-radius: 16px; padding: 32px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
             <div style="text-align: center; margin-bottom: 24px;">
-              <div style="display: inline-block; width: 48px; height: 48px; background: #2563eb; color: #ffffff; border-radius: 12px; line-height: 48px; font-weight: bold; font-size: 20px; text-align: center;">🖨️</div>
-              <h2 style="margin: 16px 0 4px 0; font-size: 20px; color: #0f172a; font-weight: bold;">PrintFlow Shop Console</h2>
-              <p style="margin: 0; font-size: 12px; color: #64748b; text-transform: uppercase; letter-spacing: 0.05em;">Password Recovery</p>
+              <div style="display: inline-block; width: 48px; height: 48px; background: #00B32D; color: #ffffff; border-radius: 12px; line-height: 48px; font-weight: bold; font-size: 20px; text-align: center;">🖨️</div>
+              <h2 style="margin: 16px 0 4px 0; font-size: 20px; color: #111111; font-weight: bold;">EasyToPrint Shop Console</h2>
+              <p style="margin: 0; font-size: 12px; color: #008F25; text-transform: uppercase; letter-spacing: 0.05em; font-weight: bold;">Password Recovery</p>
             </div>
             
             <p style="font-size: 14px; line-height: 1.6; color: #334155; margin-bottom: 20px;">
               Hello,
             </p>
             <p style="font-size: 14px; line-height: 1.6; color: #334155; margin-bottom: 24px;">
-              We received a request to reset the password for your PrintFlow merchant account associated with <strong>${toEmail}</strong>. If you made this request, please click the secure button below:
+              We received a request to reset the password for your EasyToPrint merchant account associated with <strong>${escapeHtml(toEmail)}</strong>. If you made this request, please click the secure button below:
             </p>
 
             <div style="text-align: center; margin-bottom: 28px;">
-              <a href="${resetLink}" style="display: inline-block; background-color: #2563eb; color: #ffffff; font-size: 14px; font-weight: bold; text-decoration: none; padding: 12px 28px; border-radius: 10px; box-shadow: 0 2px 4px rgba(37,99,235,0.2);">
+              <a href="${escapeHtml(resetLink)}" style="display: inline-block; background-color: #00B32D; color: #ffffff; font-size: 14px; font-weight: bold; text-decoration: none; padding: 12px 28px; border-radius: 10px;">
                 Reset Password
               </a>
             </div>
 
-            <p style="font-size: 12px; line-height: 1.5; color: #64748b; margin-bottom: 16px;">
+            <p style="font-size: 12px; line-height: 1.5; color: #646B65; margin-bottom: 16px;">
               This password reset link will expire in <strong>15 minutes</strong> for security. If you did not request a password reset, please ignore this email or contact support if you have concerns.
             </p>
 
-            <hr style="border: none; border-top: 1px solid #f1f5f9; margin: 24px 0;">
+            <hr style="border: none; border-top: 1px solid #E1E7E1; margin: 24px 0;">
 
-            <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">
-              © 2026 PrintFlow Cloud. 256-bit TLS Encrypted. Multi-tenant SaaS Infrastructure.
+            <p style="font-size: 11px; color: #646B65; text-align: center; margin: 0;">
+              © 2026 EasyToPrint · <a href="${escapeHtml(canonicalSiteUrl)}" style="color: #008F25; text-decoration: none;">${escapeHtml(canonicalSiteUrl.replace(/^https?:\/\//, ''))}</a> · 256-bit TLS Encrypted
             </p>
           </div>
         </body>
@@ -2760,7 +2781,7 @@ async function sendPasswordResetEmailViaResend(toEmail: string, resetLink: strin
       body: JSON.stringify({
         from: fromEmail,
         to: [toEmail],
-        subject: 'Reset Your PrintFlow Shop Console Password',
+        subject: 'Reset Your EasyToPrint Password',
         html: htmlContent
       })
     });
@@ -3561,6 +3582,8 @@ app.put('/api/admin/platform-policies', requireAdminRole, createRateLimiter(20, 
 app.use(async (req: Request, res: Response, next: NextFunction) => {
   const path = req.path || '';
   if (
+    path === '/robots.txt' ||
+    path === '/sitemap.xml' ||
     path.startsWith('/api/health') ||
     path.startsWith('/api/payment/webhook') ||
     path.startsWith('/api/auth/session') ||
@@ -3630,8 +3653,9 @@ app.get('/api/payment/platform-config', createRateLimiter(60, 60_000, { bucketKe
       hasSecret: Boolean(RAZORPAY_KEY_SECRET),
       lastUpdatedAt: new Date().toISOString(),
       endpoints: {
-        subscriptions: 'https://easytoprint.devpixel.space/api/payment/webhook',
-        orders: 'https://easytoprint.devpixel.space/api/payment/webhook'
+        subscriptions: getActiveRazorpayWebhookUrl(),
+        orders: getActiveRazorpayWebhookUrl(),
+        recommendedTarget: getRecommendedRazorpayWebhookUrl()
       }
     });
   } catch (error: any) {
@@ -11273,17 +11297,6 @@ function injectRouteSeoIntoHtml(rawHtml: string, rawPath: string): { html: strin
   return { html, statusCode, robotsHeader };
 }
 
-// Explicit dynamic /robots.txt and /sitemap.xml endpoints (always synced with seoConfig)
-app.get('/robots.txt', (req: Request, res: Response) => {
-  res.setHeader('Cache-Control', 'public, max-age=3600');
-  return sendCompressedTextResponse(req, res, 200, 'text/plain; charset=utf-8', buildRobotsTxt());
-});
-
-app.get('/sitemap.xml', (req: Request, res: Response) => {
-  res.setHeader('Cache-Control', 'public, max-age=3600');
-  return sendCompressedTextResponse(req, res, 200, 'application/xml; charset=utf-8', buildSitemapXml());
-});
-
 // Canonical hostname, trailing-slash redirect, legacy SEO 301 redirect & X-Robots-Tag middleware for non-API requests
 app.use((req: Request, res: Response, next) => {
   if (req.path.startsWith('/api/')) {
@@ -11294,12 +11307,14 @@ app.use((req: Request, res: Response, next) => {
   const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase().split(':')[0];
   const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || '').toLowerCase();
 
-  // Enforce canonical https://easytoprint.devpixel.space for www or http requests on production domain
+  // Enforce canonical https://easytoprint.app for legacy domains (easytoprint.devpixel.space, www.*) and http requests
+  // Preserves exact path and query params so existing printed QR codes (/s/<slug>) redirect seamlessly.
+  // Note: /api/* requests return early above and are NOT redirected so Razorpay webhooks & installed Windows Agents stay compatible.
   if (
-    req.method === 'GET' &&
-    (rawHost === 'www.easytoprint.devpixel.space' || (rawHost === 'easytoprint.devpixel.space' && rawProto === 'http'))
+    (req.method === 'GET' || req.method === 'HEAD') &&
+    shouldRedirectToCanonicalHost(rawHost, rawProto)
   ) {
-    return res.redirect(301, `https://easytoprint.devpixel.space${req.originalUrl}`);
+    return res.redirect(301, `${getCanonicalSiteUrl()}${req.originalUrl}`);
   }
 
   // Redirect trailing slashes cleanly on all non-root, non-API, non-asset GET routes

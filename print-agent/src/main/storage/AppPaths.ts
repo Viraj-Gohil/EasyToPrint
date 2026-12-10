@@ -3,6 +3,7 @@ import path from 'path';
 import os from 'os';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
+import { OFFICIAL_AGENT_SERVER_URL } from '../../shared/agentDomainConfig.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,7 +23,7 @@ function getProcessResourcesPath(): string {
 }
 
 export const SAFE_ENV_DEFAULTS: Record<string, string> = {
-  AGENT_DEFAULT_SERVER_URL: 'https://easytoprint.devpixel.space',
+  AGENT_DEFAULT_SERVER_URL: OFFICIAL_AGENT_SERVER_URL,
   AGENT_POLL_INTERVAL_MS: '5000',
   AGENT_SPOOLER_TIMEOUT_MS: '30000',
   AGENT_AUTO_START_ON_BOOT: 'true',

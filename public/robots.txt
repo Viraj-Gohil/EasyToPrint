@@ -19,6 +19,7 @@ Allow: /terms
 Allow: /refund-policy
 Allow: /assets/
 
+# Private application, authentication, agent, customer upload & API routes
 Disallow: /admin
 Disallow: /admin/
 Disallow: /shop
@@ -28,10 +29,14 @@ Disallow: /dashboard/
 Disallow: /auth
 Disallow: /auth/
 Disallow: /login
+Disallow: /login/
 Disallow: /register
+Disallow: /register/
 Disallow: /signup
 Disallow: /forgot-password
 Disallow: /reset-password
+Disallow: /agent
+Disallow: /agent/
 Disallow: /customer
 Disallow: /customer/
 Disallow: /track-print
@@ -39,4 +44,5 @@ Disallow: /s/
 Disallow: /print/
 Disallow: /api/
 
-Sitemap: https://easytoprint.devpixel.space/sitemap.xml
+# Sitemap location
+Sitemap: https://easytoprint.app/sitemap.xml

@@ -18,16 +18,15 @@ import {
 import { AgentConfig, PrintJobItem, QueueMetrics, PlanEntitlements } from '../../renderer/types/agent.js';
 import { safeVault } from './SafeStorageVault.js';
 import { logger } from '../logger/AgentLogger.js';
+import {
+  getDefaultAgentServerUrl,
+  normalizeAgentServerUrl
+} from '../../shared/agentDomainConfig.js';
 
-const DEFAULT_SERVER_URL = process.env.AGENT_DEFAULT_SERVER_URL || 'https://easytoprint.devpixel.space';
+const DEFAULT_SERVER_URL = getDefaultAgentServerUrl();
 
 function normalizeServerUrl(url: unknown): string {
-  if (typeof url !== 'string' || !url.trim()) return DEFAULT_SERVER_URL;
-  const trimmed = url.trim().replace(/\/+$/, '');
-  if (/^https?:\/\/printflow\.devpixel\.space$/i.test(trimmed)) {
-    return DEFAULT_SERVER_URL;
-  }
-  return trimmed;
+  return normalizeAgentServerUrl(url);
 }
 
 function isVirtualPrinterName(name: unknown): boolean {

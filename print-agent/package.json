@@ -83,6 +83,7 @@
     "@napi-rs/canvas": "^1.1.0",
     "clsx": "^2.1.1",
     "d3": "^7.9.0",
+    "framer-motion": "^14.0.0",
     "lucide-react": "^0.546.0",
     "pdfjs-dist": "^6.4.299",
     "react": "^19.3.1",

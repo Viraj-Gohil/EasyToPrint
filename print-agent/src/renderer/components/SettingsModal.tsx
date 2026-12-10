@@ -20,6 +20,7 @@ import {
   Loader2
 } from 'lucide-react';
 import packageMetadata from '../../../package.json';
+import { normalizeAgentServerUrl } from '../../shared/agentDomainConfig';
 
 interface SettingsModalProps {
   config: AgentConfig;
@@ -139,13 +140,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       await new Promise((r) => setTimeout(r, 350));
 
       setConnectionStage('Authenticating shop...');
-      let effectiveServerUrl = (config.serverUrl || 'https://easytoprint.devpixel.space').trim().replace(/\/+$/, '');
-      if (!effectiveServerUrl.startsWith('http://') && !effectiveServerUrl.startsWith('https://')) {
-        effectiveServerUrl = `https://${effectiveServerUrl}`;
-      }
-      if (/^https?:\/\/printflow\.devpixel\.space$/i.test(effectiveServerUrl)) {
-        effectiveServerUrl = 'https://easytoprint.devpixel.space';
-      }
+      const effectiveServerUrl = normalizeAgentServerUrl(config.serverUrl);
 
       setConnectionStage('Registering this device...');
       const effectiveDeviceName = detectedHostName || config.deviceName || 'EasyToPrint Desktop';

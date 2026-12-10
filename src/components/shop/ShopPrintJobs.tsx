@@ -17,6 +17,7 @@ import {
   RotateCw
 } from 'lucide-react';
 import { PrintJob, PrintStatus } from '../../types';
+import { useQueueJobMotion } from '../../hooks/useQueueJobMotion';
 
 export const ShopPrintJobs: React.FC = () => {
   const { activeShop, printJobs, updateJobStatus, reconcileJob, simulateCustomerPrintJob } = useApp();
@@ -52,14 +53,28 @@ export const ShopPrintJobs: React.FC = () => {
     );
   };
 
-  const getPrintStatusBadge = (job: PrintJob) => {
+  const renderStatusDot = (colorClass: string, mode: 'active' | 'waiting' | 'attention') => (
+    <span className="relative inline-flex w-2 h-2 items-center justify-center shrink-0" aria-hidden="true">
+      {(mode === 'active' || mode === 'attention') && (
+        <span className={`absolute inset-0 rounded-full etp-status-ping ${colorClass}`} />
+      )}
+      <span
+        className={`relative w-1.5 h-1.5 rounded-full ${colorClass} ${
+          mode === 'waiting' ? 'etp-status-breathe' : ''
+        }`}
+      />
+    </span>
+  );
+
+  const getPrintStatusBadge = (job: PrintJob, justTransitioned = false) => {
     const printStatus = job.printStatus;
     const paymentStatus = (job.paymentStatus || '').toUpperCase();
+    const transitionClass = justTransitioned ? 'etp-status-transition' : '';
 
     if (paymentStatus !== 'SUCCESS' && paymentStatus !== 'DEMO_SUCCESS' && paymentStatus !== 'PAID') {
       return (
-        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-full text-[10px] font-bold shadow-2xs">
-          <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+        <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-full text-[10px] font-bold shadow-2xs transition-colors duration-200 ${transitionClass}`}>
+          {renderStatusDot('bg-amber-500', 'waiting')}
           <span>Awaiting Payment</span>
         </span>
       );
@@ -68,49 +83,49 @@ export const ShopPrintJobs: React.FC = () => {
     switch (printStatus) {
       case 'QUEUED':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-sky-50 text-sky-800 border border-sky-200/90 rounded-full text-[10px] font-bold shadow-2xs">
-            <Clock className="w-3 h-3 text-sky-600 shrink-0" />
+          <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-sky-50 text-sky-800 border border-sky-200/90 rounded-full text-[10px] font-bold shadow-2xs transition-colors duration-200 ${transitionClass}`}>
+            {renderStatusDot('bg-sky-500', 'waiting')}
             <span>Queued</span>
           </span>
         );
       case 'ASSIGNED':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-indigo-50 text-indigo-800 border border-indigo-200 rounded-full text-[10px] font-bold shadow-2xs">
-            <Printer className="w-3 h-3 text-indigo-600 shrink-0" />
+          <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-indigo-50 text-indigo-800 border border-indigo-200 rounded-full text-[10px] font-bold shadow-2xs transition-colors duration-200 ${transitionClass}`}>
+            {renderStatusDot('bg-indigo-500', 'waiting')}
             <span>Accepted by Agent</span>
           </span>
         );
       case 'DOWNLOADING':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-blue-50 text-blue-800 border border-blue-200 rounded-full text-[10px] font-bold shadow-2xs">
+          <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-blue-50 text-blue-800 border border-blue-200 rounded-full text-[10px] font-bold shadow-2xs etp-status-badge-active transition-colors duration-200 ${transitionClass}`}>
             <RotateCw className="w-3 h-3 text-blue-600 animate-spin shrink-0" />
             <span>Downloading Files</span>
           </span>
         );
       case 'PRINTING':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-blue-50 text-blue-800 border border-blue-300 rounded-full text-[10px] font-bold shadow-2xs animate-pulse">
-            <Printer className="w-3 h-3 text-blue-600 shrink-0" />
+          <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-blue-50 text-blue-800 border border-blue-300 rounded-full text-[10px] font-bold shadow-2xs etp-status-badge-active transition-colors duration-200 ${transitionClass}`}>
+            {renderStatusDot('bg-blue-600', 'active')}
             <span>Printing...</span>
           </span>
         );
       case 'SUBMITTED_TO_SPOOLER':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-cyan-50 text-cyan-800 border border-cyan-300 rounded-full text-[10px] font-bold shadow-2xs">
-            <Printer className="w-3 h-3 text-cyan-600 shrink-0" />
+          <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-cyan-50 text-cyan-800 border border-cyan-300 rounded-full text-[10px] font-bold shadow-2xs etp-status-badge-active transition-colors duration-200 ${transitionClass}`}>
+            {renderStatusDot('bg-cyan-600', 'active')}
             <span>Spooler Accepted</span>
           </span>
         );
       case 'COMPLETED':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-full text-[10px] font-bold shadow-2xs">
+          <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-full text-[10px] font-bold shadow-2xs transition-colors duration-200 ${transitionClass}`}>
             <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
             <span>Completed</span>
           </span>
         );
       case 'FAILED':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-rose-50 text-rose-800 border border-rose-200 rounded-full text-[10px] font-bold shadow-2xs">
+          <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 bg-rose-50 text-rose-800 border border-rose-200 rounded-full text-[10px] font-bold shadow-2xs transition-colors duration-200 ${transitionClass}`}>
             <AlertCircle className="w-3 h-3 text-rose-600 shrink-0" />
             <span>Print Failed</span>
           </span>
@@ -119,14 +134,14 @@ export const ShopPrintJobs: React.FC = () => {
       case 'REQUIRES_ATTENTION':
       case 'PRINT_INTERRUPTED':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-amber-50 text-amber-800 border border-amber-300 rounded-full text-[10px] font-bold shadow-2xs">
-            <AlertCircle className="w-3 h-3 text-amber-600 shrink-0" />
+          <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-amber-50 text-amber-800 border border-amber-300 rounded-full text-[10px] font-bold shadow-2xs transition-colors duration-200 ${transitionClass}`}>
+            {renderStatusDot('bg-amber-500', 'attention')}
             <span>Needs Verification</span>
           </span>
         );
       default:
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-slate-100 text-slate-700 border border-slate-200 rounded-full text-[10px] font-bold">
+          <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 bg-slate-100 text-slate-700 border border-slate-200 rounded-full text-[10px] font-bold ${transitionClass}`}>
             {printStatus}
           </span>
         );
@@ -134,6 +149,7 @@ export const ShopPrintJobs: React.FC = () => {
   };
 
   const shopJobs = printJobs.filter((j) => j.shopId === activeShop.id);
+  const { newlyArrivedIds, statusChangedIds } = useQueueJobMotion(shopJobs);
 
   const filteredJobs = shopJobs.filter((job) => {
     const matchesSearch =
@@ -253,40 +269,53 @@ export const ShopPrintJobs: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                filteredJobs.map((job) => (
-                  <tr key={job.id} className="hover:bg-slate-50/50">
-                    <td className="py-3.5 px-4 font-mono font-bold text-blue-700">
-                      <button
-                        onClick={() => setActiveJobModal(job)}
-                        className="hover:underline flex items-center gap-1 cursor-pointer"
-                      >
-                        {job.id}
-                        <Eye className="w-3 h-3 text-slate-400" />
-                      </button>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <p className="font-semibold text-slate-900">{job.customerName}</p>
-                      <p className="text-[11px] text-slate-500">{job.customerPhone || 'Walk-in'}</p>
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <p className="font-medium text-slate-900 truncate max-w-[160px]">
-                        {job.files[0]?.fileName}
-                      </p>
-                      <span className="text-[11px] text-slate-500">
-                        {job.files.length} doc{job.files.length > 1 ? 's' : ''} · {job.files[0]?.paperSize} · {job.files[0]?.color}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-4 text-slate-700">
-                      {job.assignedPrinterName || 'Auto-Queue'}
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <span className="font-mono font-bold text-slate-900 block mb-0.5">₹{job.totalAmount.toFixed(2)}</span>
-                      {getPaymentStatusBadge(job.paymentStatus)}
-                    </td>
-                    <td className="py-3.5 px-4">
-                      {getPrintStatusBadge(job)}
-                    </td>
-                    <td className="py-3.5 px-4 text-right">
+                filteredJobs.map((job, idx) => {
+                  const isNewlyArrived = newlyArrivedIds.has(job.id);
+                  const isStatusChanged = statusChangedIds.has(job.id);
+                  const enterDelayMs = isNewlyArrived ? 0 : Math.min(idx, 6) * 24;
+
+                  return (
+                    <tr
+                      key={`${selectedStatus}-${job.id}`}
+                      style={enterDelayMs > 0 ? { animationDelay: `${enterDelayMs}ms` } : undefined}
+                      className={`hover:bg-slate-50/70 transition-colors duration-150 ${
+                        isNewlyArrived ? 'etp-queue-row-arrival' : 'etp-queue-row-enter'
+                      }`}
+                    >
+                      <td className="py-3.5 px-4 font-mono font-bold text-blue-700 tabular-nums">
+                        <button
+                          onClick={() => setActiveJobModal(job)}
+                          className="hover:underline flex items-center gap-1 cursor-pointer"
+                        >
+                          {job.id}
+                          <Eye className="w-3 h-3 text-slate-400" />
+                        </button>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <p className="font-semibold text-slate-900">{job.customerName}</p>
+                        <p className="text-[11px] text-slate-500">{job.customerPhone || 'Walk-in'}</p>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <p className="font-medium text-slate-900 truncate max-w-[160px]">
+                          {job.files[0]?.fileName}
+                        </p>
+                        <span className="text-[11px] text-slate-500">
+                          {job.files.length} doc{job.files.length > 1 ? 's' : ''} · {job.files[0]?.paperSize} · {job.files[0]?.color}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-slate-700">
+                        {job.assignedPrinterName || 'Auto-Queue'}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span className="font-mono font-bold text-slate-900 tabular-nums block mb-0.5">₹{job.totalAmount.toFixed(2)}</span>
+                        {getPaymentStatusBadge(job.paymentStatus)}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <div key={`${job.id}-${job.printStatus}`}>
+                          {getPrintStatusBadge(job, isStatusChanged)}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-right">
                       <div className="flex items-center justify-end gap-1.5">
                         {(job.printStatus === 'AWAITING_RECONCILIATION' || job.printStatus === 'REQUIRES_ATTENTION' || job.printStatus === 'SUBMITTED_TO_SPOOLER') && (
                           <div className="flex items-center gap-1">
@@ -329,9 +358,10 @@ export const ShopPrintJobs: React.FC = () => {
                           Details
                         </button>
                       </div>
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

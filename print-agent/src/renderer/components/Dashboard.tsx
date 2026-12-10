@@ -26,6 +26,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import packageMetadata from '../../../package.json';
+import { buildAgentPortalUrl } from '../../shared/agentDomainConfig';
 
 interface DashboardProps {
   status: AgentConnectionStatus;
@@ -396,8 +397,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const server = (config.serverUrl || 'https://easytoprint.devpixel.space').replace(/\/+$/, '');
-                    const portalUrl = `${server}/shop/subscription`;
+                    const portalUrl = buildAgentPortalUrl(config.serverUrl, '/shop/subscription');
                     if (window.electronAgentAPI?.openExternal) {
                       window.electronAgentAPI.openExternal(portalUrl);
                     } else {

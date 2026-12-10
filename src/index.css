@@ -318,7 +318,13 @@
   .etp-float-badge,
   .etp-dropdown-enter,
   .etp-modal-enter,
-  .etp-toast-enter {
+  .etp-toast-enter,
+  .etp-queue-row-enter,
+  .etp-queue-row-arrival,
+  .etp-status-ping,
+  .etp-status-breathe,
+  .etp-status-badge-active,
+  .etp-status-transition {
     animation: none !important;
     transition: none !important;
   }
@@ -470,5 +476,115 @@
   transform-origin: left center;
   animation: etpLineReveal 1.9s ease-in-out infinite;
 }
+
+/* ==========================================================================
+   LIVE PRINT QUEUE: SUBTLE SLIDE-IN & STATUS PULSE ANIMATIONS
+   ========================================================================== */
+@keyframes etpQueueRowEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(-10px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes etpQueueRowArrival {
+  from {
+    opacity: 0;
+    transform: translate3d(-14px, -4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes etpQueueRowHighlight {
+  0% {
+    background-color: rgba(16, 185, 129, 0.12);
+  }
+  40% {
+    background-color: rgba(16, 185, 129, 0.07);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes etpStatusPing {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.65;
+  }
+  75%, 100% {
+    transform: scale(2.35);
+    opacity: 0;
+  }
+}
+
+@keyframes etpStatusBreathe {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.42;
+    transform: scale(0.84);
+  }
+}
+
+@keyframes etpStatusBadgeActive {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.14);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.08);
+  }
+}
+
+@keyframes etpStatusTransition {
+  0% {
+    opacity: 0.72;
+    transform: scale(0.94);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.etp-queue-row-enter {
+  animation: etpQueueRowEnter 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.etp-queue-row-arrival {
+  animation:
+    etpQueueRowArrival 0.28s cubic-bezier(0.16, 1, 0.3, 1) both,
+    etpQueueRowHighlight 1.65s ease-out both;
+}
+
+.etp-status-ping {
+  animation: etpStatusPing 1.85s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.etp-status-breathe {
+  animation: etpStatusBreathe 2.3s ease-in-out infinite;
+}
+
+.etp-status-badge-active {
+  animation: etpStatusBadgeActive 2.2s ease-in-out infinite;
+}
+
+.etp-status-transition {
+  animation: etpStatusTransition 0.26s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 
 

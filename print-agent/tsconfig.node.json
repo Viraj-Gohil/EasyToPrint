@@ -14,5 +14,5 @@
     "noCheck": true,
     "noEmitOnError": false
   },
-  "include": ["src/main", "src/renderer/types"]
+  "include": ["src/main", "src/renderer/types", "src/shared"]
 }

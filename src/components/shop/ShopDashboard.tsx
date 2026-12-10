@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useApp, DEFAULT_FALLBACK_PLAN } from '../../lib/store';
 import { apiUrl, authenticatedFetch } from '../../lib/apiConfig';
+import { buildShopPortalUrl } from '../../lib/domainConfig';
 import QRCode from 'qrcode';
 import {
   Printer,
@@ -32,6 +33,7 @@ import {
   TableHead,
   TableCell
 } from '../ui/Table';
+import { useQueueJobMotion } from '../../hooks/useQueueJobMotion';
 
 export const ShopDashboard: React.FC = () => {
   const {
@@ -86,6 +88,7 @@ export const ShopDashboard: React.FC = () => {
 
   const currentPlan = plans.find((p) => p.id === activeShop.planId) || plans[0] || DEFAULT_FALLBACK_PLAN;
   const shopJobs = printJobs.filter((j) => j.shopId === activeShop.id);
+  const { newlyArrivedIds, statusChangedIds } = useQueueJobMotion(shopJobs);
   const queuedJobs = shopJobs.filter((j) => j.printStatus === 'QUEUED' || j.printStatus === 'ASSIGNED');
   const printingJobs = shopJobs.filter((j) => j.printStatus === 'PRINTING' || j.printStatus === 'DOWNLOADING');
   const completedJobs = shopJobs.filter((j) => j.printStatus === 'COMPLETED');
@@ -97,9 +100,7 @@ export const ShopDashboard: React.FC = () => {
   const shopPrinters = printers.filter((p) => p.shopId === activeShop.id);
   const onlinePrinters = shopPrinters.filter((p) => p.isEnabled && p.status === 'ONLINE');
 
-  const customerPortalUrl = typeof window !== 'undefined'
-    ? `${window.location.origin}/s/${activeShop.slug}`
-    : `/s/${activeShop.slug}`;
+  const customerPortalUrl = buildShopPortalUrl(activeShop.slug);
 
   const handleCopyLink = async () => {
     try {
@@ -209,22 +210,27 @@ export const ShopDashboard: React.FC = () => {
     }
   };
 
-  const renderStatusChip = (status: PrintStatus) => {
+  const renderStatusChip = (status: PrintStatus, justTransitioned = false) => {
+    const transitionClass = justTransitioned ? 'etp-status-transition' : undefined;
     switch (status) {
       case 'COMPLETED':
-        return <Chip variant="success" size="sm" dot>{status}</Chip>;
+        return <Chip variant="success" size="sm" dot className={transitionClass}>{status}</Chip>;
       case 'PRINTING':
       case 'DOWNLOADING':
-        return <Chip variant="special" size="sm" dot className="animate-pulse">{status}</Chip>;
+      case 'SUBMITTED_TO_SPOOLER':
+        return <Chip variant="special" size="sm" dot pulse="active" className={transitionClass}>{status}</Chip>;
       case 'QUEUED':
       case 'ASSIGNED':
-        return <Chip variant="warning" size="sm" dot>{status}</Chip>;
+        return <Chip variant="warning" size="sm" dot pulse="waiting" className={transitionClass}>{status}</Chip>;
+      case 'REQUIRES_ATTENTION':
+      case 'AWAITING_RECONCILIATION':
+      case 'PRINT_INTERRUPTED':
+        return <Chip variant="danger" size="sm" dot pulse="attention" className={transitionClass}>{status}</Chip>;
       case 'FAILED':
       case 'CANCELLED':
-      case 'REQUIRES_ATTENTION':
-        return <Chip variant="danger" size="sm" dot>{status}</Chip>;
+        return <Chip variant="danger" size="sm" dot className={transitionClass}>{status}</Chip>;
       default:
-        return <Chip variant="default" size="sm">{status}</Chip>;
+        return <Chip variant="default" size="sm" className={transitionClass}>{status}</Chip>;
     }
   };
 
@@ -515,11 +521,14 @@ export const ShopDashboard: React.FC = () => {
       <div className="bg-white rounded-xl border border-slate-200/90 shadow-2xs overflow-hidden">
         <div className="p-4 sm:px-5 sm:py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+            <span className="relative inline-flex w-2.5 h-2.5 items-center justify-center shrink-0" aria-hidden="true">
+              <span className="absolute inset-0 rounded-full bg-emerald-500 etp-status-ping" />
+              <span className="relative w-2 h-2 rounded-full bg-emerald-500" />
+            </span>
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-sm sm:text-base font-semibold text-slate-900">Live Print Queue</h2>
-                <Chip variant="success" size="sm" dot>
+                <Chip variant="success" size="sm" dot pulse="waiting">
                   Real-Time
                 </Chip>
               </div>
@@ -592,13 +601,20 @@ export const ShopDashboard: React.FC = () => {
                 </TableCell>
               </TableRow>
             ) : (
-              shopJobs.slice(0, 8).map((job) => {
+              shopJobs.slice(0, 8).map((job, idx) => {
                 const firstFile = job.files[0];
                 const isUpdating = updatingJobId === job.id;
+                const isNewlyArrived = newlyArrivedIds.has(job.id);
+                const isStatusChanged = statusChangedIds.has(job.id);
+                const enterDelayMs = isNewlyArrived ? 0 : Math.min(idx, 6) * 24;
 
                 return (
-                  <TableRow key={job.id}>
-                    <TableCell className="font-mono font-semibold text-blue-700">
+                  <TableRow
+                    key={job.id}
+                    style={enterDelayMs > 0 ? { animationDelay: `${enterDelayMs}ms` } : undefined}
+                    className={isNewlyArrived ? 'etp-queue-row-arrival' : 'etp-queue-row-enter'}
+                  >
+                    <TableCell className="font-mono font-semibold text-blue-700 tabular-nums">
                       {job.id}
                     </TableCell>
 
@@ -626,12 +642,14 @@ export const ShopDashboard: React.FC = () => {
                       </span>
                     </TableCell>
 
-                    <TableCell className="font-mono font-semibold text-slate-900">
+                    <TableCell className="font-mono font-semibold text-slate-900 tabular-nums">
                       ₹{job.totalAmount.toFixed(2)}
                     </TableCell>
 
                     <TableCell>
-                      {renderStatusChip(job.printStatus)}
+                      <div key={`${job.id}-${job.printStatus}`}>
+                        {renderStatusChip(job.printStatus, isStatusChanged)}
+                      </div>
                     </TableCell>
 
                     <TableCell className="text-right">

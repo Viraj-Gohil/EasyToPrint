@@ -11,6 +11,7 @@
 
 import type { Pool, PoolClient } from 'pg';
 import { logger, deepRedact } from '../lib/security.js';
+import { getCanonicalSiteUrl } from '../lib/domainConfig.js';
 
 export type SubscriptionEmailType =
   | 'PURCHASE_CONFIRMATION'
@@ -110,8 +111,7 @@ export function formatIstDateOnly(isoOrDate: string | Date): string {
 }
 
 export function getAppBaseUrl(): string {
-  const configured = (process.env.APP_BASE_URL || '').trim().replace(/\/+$/, '');
-  return configured || 'https://easytoprint.devpixel.space';
+  return getCanonicalSiteUrl();
 }
 
 function escapeHtml(value: string): string {

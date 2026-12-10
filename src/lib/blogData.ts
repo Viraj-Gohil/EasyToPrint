@@ -228,7 +228,7 @@ export const BLOG_POSTS: BlogPost[] = [
           {
             subheading: '1. Instant Shop Portal Discovery',
             paragraphs: [
-              'Scanning the QR code opens your unique shop URL (for example, easytoprint.devpixel.space/s/your-shop) inside the customer’s default mobile browser. No app store download or registration is needed.'
+              'Scanning the QR code opens your unique shop URL (for example, easytoprint.app/s/your-shop) inside the customer’s default mobile browser. No app store download or registration is needed.'
             ]
           },
           {

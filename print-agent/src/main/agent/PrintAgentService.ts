@@ -707,6 +707,9 @@ export class PrintAgentService {
         logger.warn('SPOOLER', 'Printer backend sync notice during rescan', { error: syncErr?.message || syncErr });
       }
 
+      if (printers.some((p) => p.isOnline)) {
+        void this.queueManager.dispatchQueue();
+      }
       return printers;
     } finally {
       this.notifyPrinterScanning(false);

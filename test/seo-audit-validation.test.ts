@@ -121,7 +121,7 @@ test('All 7 legacy feature & blog URLs resolve to valid canonical 301 redirect t
   }
 });
 
-test('Private dashboards, auth routes, customer QR flows, and admin paths are strictly noindex, nofollow', () => {
+test('Private dashboards, auth routes, agent, customer QR flows, and admin paths are strictly noindex, nofollow', () => {
   const privatePaths = [
     '/auth/login',
     '/auth/register',
@@ -131,7 +131,12 @@ test('Private dashboards, auth routes, customer QR flows, and admin paths are st
     '/shop/print-jobs',
     '/dashboard',
     '/admin',
+    '/admin/storage',
     `${ADMIN_BASE_PATH}/dashboard`,
+    '/agent',
+    '/agent/status',
+    '/customer',
+    '/customer/orders',
     '/track-print',
     '/s/demo-shop',
     '/print/demo-shop'
@@ -140,6 +145,16 @@ test('Private dashboards, auth routes, customer QR flows, and admin paths are st
     assert.equal(isPrivateNoIndexPath(p), true, `${p} must be classified private`);
     const seo = getSeoForPath(p);
     assert.equal(seo.robots, 'noindex, nofollow', `${p} must be noindex, nofollow`);
+  }
+
+  // Ensure public routes sharing prefixes (/print-*, /sitemap.xml) are NEVER marked private
+  for (const pub of [
+    '/print-shop-management-software',
+    '/print-job-automation',
+    '/print-agent-software',
+    '/sitemap.xml'
+  ]) {
+    assert.equal(isPrivateNoIndexPath(pub), false, `${pub} must NOT be classified private`);
   }
 });
 
@@ -173,15 +188,79 @@ test('Static public/sitemap.xml and public/robots.txt match dynamic builders byt
   const dynamicSitemap = buildSitemapXml('2026-04-12');
   assert.equal(staticSitemap, dynamicSitemap);
   assert.equal((staticSitemap.match(/<loc>/g) || []).length, 27);
-  assert.ok(!staticSitemap.includes('/admin'));
-  assert.ok(!staticSitemap.includes(ADMIN_BASE_PATH));
-  assert.ok(!staticSitemap.includes('/shop/'));
+  for (const forbidden of ['/admin', ADMIN_BASE_PATH, '/shop/', '/dashboard', '/login', '/auth', '/agent', '/customer', '/api/']) {
+    assert.ok(!staticSitemap.includes(forbidden), `sitemap.xml must exclude ${forbidden}`);
+  }
 
   const staticRobots = fs.readFileSync(path.resolve('public/robots.txt'), 'utf-8');
   const dynamicRobots = buildRobotsTxt();
   assert.equal(staticRobots, dynamicRobots);
   assert.ok(!staticRobots.includes(ADMIN_BASE_PATH), 'robots.txt must not leak obscured admin path');
+  assert.ok(staticRobots.includes('User-agent: *'));
+  assert.ok(staticRobots.includes('Allow: /'));
+  assert.ok(staticRobots.includes('Allow: /assets/'));
+  for (const requiredDisallow of [
+    'Disallow: /admin/',
+    'Disallow: /shop/',
+    'Disallow: /dashboard/',
+    'Disallow: /auth/',
+    'Disallow: /login/',
+    'Disallow: /agent/',
+    'Disallow: /customer/',
+    'Disallow: /api/'
+  ]) {
+    assert.ok(staticRobots.includes(requiredDisallow), `robots.txt missing ${requiredDisallow}`);
+  }
   assert.ok(staticRobots.includes(`Sitemap: ${CANONICAL_DOMAIN}/sitemap.xml`));
+
+  // Verify robots.txt disallow rules never block public pages, /assets/, or /sitemap.xml
+  const disallowRules = staticRobots
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('Disallow:'))
+    .map((l) => l.slice('Disallow:'.length).trim())
+    .filter(Boolean);
+
+  const mustRemainCrawlable = [
+    ...Object.keys(PUBLIC_SEO_ROUTES),
+    '/assets/easytoprint-logo.svg',
+    '/assets/index-bundle.js',
+    '/assets/index-bundle.css',
+    '/sitemap.xml'
+  ];
+  for (const urlPath of mustRemainCrawlable) {
+    const blockedBy = disallowRules.find((rule) => urlPath.startsWith(rule));
+    assert.equal(blockedBy, undefined, `Public path ${urlPath} accidentally blocked by Disallow: ${blockedBy}`);
+  }
+});
+
+test('vercel.json headers serve robots.txt/sitemap.xml cleanly and never mark public routes noindex', () => {
+  const vercelCfg = JSON.parse(fs.readFileSync(path.resolve('vercel.json'), 'utf-8'));
+  const headers = vercelCfg.headers as Array<{ source: string; headers: Array<{ key: string; value: string }> }>;
+  assert.ok(headers.some((h) => h.source === '/robots.txt' && h.headers.some((x) => x.value.includes('text/plain'))));
+  assert.ok(headers.some((h) => h.source === '/sitemap.xml' && h.headers.some((x) => x.value.includes('application/xml'))));
+
+  const noindexRules = headers.filter((h) => h.headers.some((x) => x.key === 'X-Robots-Tag' && x.value.includes('noindex')));
+  assert.ok(noindexRules.length >= 2, 'vercel.json should include segment-safe noindex header rules');
+
+  // Compile simplified regex check for each Vercel source pattern against public pages
+  for (const rule of noindexRules) {
+    const regexStr = '^' + rule.source.replace('/:path\\*', '(?:/.*)?') + '$';
+    const re = new RegExp(regexStr);
+    for (const pub of [
+      '/',
+      '/sitemap.xml',
+      '/robots.txt',
+      '/print-shop-management-software',
+      '/print-job-automation',
+      '/print-agent-software',
+      '/features',
+      '/pricing',
+      '/blog'
+    ]) {
+      assert.equal(re.test(pub), false, `vercel.json noindex source "${rule.source}" must NOT match ${pub}`);
+    }
+  }
 });
 
 test('No fabricated placeholder phone numbers exist in public marketing components', () => {

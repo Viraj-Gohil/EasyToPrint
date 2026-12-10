@@ -23,6 +23,7 @@ export class JobQueueManager {
   private activeDownloadsCount = 0;
   private maxConcurrentDownloads = 3;
   private entitlements: PlanEntitlements | null = null;
+  private snapshotVersion = 0;
 
   constructor(apiClient: ApiClient, printerManager: WindowsPrinterManager) {
     this.apiClient = apiClient;
@@ -204,8 +205,26 @@ export class JobQueueManager {
         job
       }));
 
-      const completedCount = allStoredJobs.filter(j => j.printerName === printer.name && j.printStatus === 'COMPLETED').length;
-      const failedCount = allStoredJobs.filter(j => j.printerName === printer.name && (j.printStatus === 'FAILED' || j.printStatus === 'CANCELLED')).length;
+      const printerCompletedJobs = allStoredJobs
+        .filter((j) => j.printerName === printer.name && j.printStatus === 'COMPLETED')
+        .sort((a, b) => (Date.parse(b.updatedAt || b.createdAt) || 0) - (Date.parse(a.updatedAt || a.createdAt) || 0));
+
+      const printerFailedJobs = allStoredJobs
+        .filter(
+          (j) =>
+            j.printerName === printer.name &&
+            (j.printStatus === 'FAILED' ||
+              j.printStatus === 'CANCELLED' ||
+              j.printStatus === 'MANUAL_ATTENTION' ||
+              j.printStatus === 'REQUIRES_ATTENTION' ||
+              j.printStatus === 'AWAITING_RECONCILIATION')
+        )
+        .sort((a, b) => (Date.parse(b.updatedAt || b.createdAt) || 0) - (Date.parse(a.updatedAt || a.createdAt) || 0));
+
+      const completedCount = printerCompletedJobs.length;
+      const failedCount = printerFailedJobs.length;
+      const lastCompletedJob = printerCompletedJobs[0];
+      const snapshotNow = new Date().toISOString();
 
       let status: 'READY' | 'PRINTING' | 'OFFLINE' | 'PAUSED' | 'BUSY' | 'ERROR' = 'READY';
       if (!printer.isOnline || printer.status === 'OFFLINE') {
@@ -230,15 +249,21 @@ export class JobQueueManager {
           supportsColor: printer.capabilities?.supportsColor ?? null,
           supportsDuplex: printer.capabilities?.supportsDuplex ?? null
         },
-        currentJob,
+        currentJob: status === 'OFFLINE' ? undefined : currentJob,
         waitingQueue,
         completedCount,
-        failedCount
+        failedCount,
+        lastCompletedJob,
+        completedJobs: printerCompletedJobs.slice(0, 20),
+        failedJobs: printerFailedJobs.slice(0, 20),
+        snapshotVersion: this.snapshotVersion,
+        updatedAt: snapshotNow
       };
     });
   }
 
   public notifyQueueStateChanged(): void {
+    this.snapshotVersion += 1;
     if (this.onQueueStateChangeListener) {
       try {
         const queues = this.getPrinterQueues();
@@ -709,13 +734,13 @@ export class JobQueueManager {
 
   public cancelJob(jobId: string): boolean {
     const job = this.activeJobs.get(jobId) || localVault.getJob(jobId);
-    if (!job || !['QUEUED', 'ASSIGNED'].includes(job.printStatus)) return false;
+    if (!job || !['QUEUED', 'ASSIGNED', 'PAUSED'].includes(job.printStatus)) return false;
 
     job.printStatus = 'CANCELLED';
     job.errorMessage = 'Cancelled by shop operator at desktop terminal.';
     job.updatedAt = new Date().toISOString();
-    this.notify(job);
     this.activeJobs.delete(jobId);
+    this.notify(job);
     return true;
   }
 }

@@ -241,6 +241,11 @@ export interface PrinterQueueState {
   waitingQueue: PrinterQueueItem[];
   completedCount: number;
   failedCount: number;
+  lastCompletedJob?: PrintJobItem;
+  completedJobs?: PrintJobItem[];
+  failedJobs?: PrintJobItem[];
+  snapshotVersion?: number;
+  updatedAt?: string;
 }
 
 export type StartupPhase =

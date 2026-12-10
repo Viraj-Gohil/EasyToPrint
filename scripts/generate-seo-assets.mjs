@@ -217,7 +217,7 @@ async function renderDiagramGraphic({ fileName, badge, title, subtitle, steps, f
 
   ctx.fillStyle = '#008F25';
   ctx.font = 'bold 13px monospace';
-  ctx.fillText('easytoprint.devpixel.space', W - 268, H - 52);
+  ctx.fillText('easytoprint.app', W - 210, H - 52);
 
   const webpBuf = await canvas.encode('webp', 84);
   const jpgBuf = await canvas.encode('jpeg', 85);

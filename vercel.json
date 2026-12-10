@@ -4,6 +4,104 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "cleanUrls": true,
+  "headers": [
+    {
+      "source": "/robots.txt",
+      "headers": [
+        { "key": "Content-Type", "value": "text/plain; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=3600" }
+      ]
+    },
+    {
+      "source": "/sitemap.xml",
+      "headers": [
+        { "key": "Content-Type", "value": "application/xml; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=3600" }
+      ]
+    },
+    {
+      "source": "/(admin|shop|dashboard|auth|login|register|signup|forgot-password|reset-password|agent|customer|track-print)",
+      "headers": [
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
+      ]
+    },
+    {
+      "source": "/(admin|shop|dashboard|auth|login|register|signup|forgot-password|reset-password|agent|customer|track-print|s|print|api)/:path*",
+      "headers": [
+        { "key": "X-Robots-Tag", "value": "noindex, nofollow" }
+      ]
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/:path((?!api/).*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "easytoprint.devpixel.space"
+        }
+      ],
+      "destination": "https://easytoprint.app/:path",
+      "permanent": true
+    },
+    {
+      "source": "/:path((?!api/).*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.easytoprint.devpixel.space"
+        }
+      ],
+      "destination": "https://easytoprint.app/:path",
+      "permanent": true
+    },
+    {
+      "source": "/:path((?!api/).*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.easytoprint.app"
+        }
+      ],
+      "destination": "https://easytoprint.app/:path",
+      "permanent": true
+    },
+    {
+      "source": "/qr-print-ordering",
+      "destination": "/qr-code-printing-orders",
+      "permanent": true
+    },
+    {
+      "source": "/print-shop-management",
+      "destination": "/print-shop-management-software",
+      "permanent": true
+    },
+    {
+      "source": "/print-agent",
+      "destination": "/print-agent-software",
+      "permanent": true
+    },
+    {
+      "source": "/blog/how-to-automate-a-xerox-shop-in-india",
+      "destination": "/blog/how-to-digitize-your-xerox-shop-in-2026",
+      "permanent": true
+    },
+    {
+      "source": "/blog/replace-whatsapp-web-with-qr-code-printing",
+      "destination": "/blog/how-qr-code-printing-orders-work",
+      "permanent": true
+    },
+    {
+      "source": "/blog/accept-online-print-orders-with-upi",
+      "destination": "/blog/how-online-payments-improve-print-shop-operations",
+      "permanent": true
+    },
+    {
+      "source": "/blog/multi-printer-routing-bw-and-color-printers",
+      "destination": "/blog/how-to-manage-multiple-printers-in-a-printing-shop",
+      "permanent": true
+    }
+  ],
   "rewrites": [
     {
       "source": "/((?!api/|assets/|robots\\.txt|sitemap\\.xml).*)",

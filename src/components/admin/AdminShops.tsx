@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../../lib/store';
+import { buildShopPortalUrl } from '../../lib/domainConfig';
 import {
   Store,
   Search,
@@ -60,9 +61,7 @@ export const AdminShops: React.FC = () => {
   const shopPrinters = selectedShop ? printers.filter((p) => p.shopId === selectedShop.id) : [];
   const shopSubscription = selectedShop ? subscriptions.find((sub) => sub.shopId === selectedShop.id) : null;
 
-  const customerOrderingUrl = selectedShop && typeof window !== 'undefined'
-    ? `${window.location.origin}/s/${selectedShop.slug}`
-    : selectedShop ? `/s/${selectedShop.slug}` : '';
+  const customerOrderingUrl = selectedShop ? buildShopPortalUrl(selectedShop.slug) : '';
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">

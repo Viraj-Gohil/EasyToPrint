@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../../lib/store';
+import { buildShopPortalUrl } from '../../lib/domainConfig';
 import {
   CreditCard,
   Key,
@@ -184,8 +185,7 @@ export const ShopSettings: React.FC = () => {
 
   // Copy Storefront URL helper
   const handleCopyStorefrontUrl = () => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const url = `${origin}/#/s/${activeShop.slug}`;
+    const url = buildShopPortalUrl(activeShop.slug);
     navigator.clipboard.writeText(url).then(() => {
       setCopiedLink(true);
       showToast('Link Copied', 'Storefront URL copied to clipboard', 'info', 2500);
@@ -1020,7 +1020,7 @@ export const ShopSettings: React.FC = () => {
                   />
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  Customer portal: <span className="font-mono text-slate-600 font-semibold">{window.location.origin}/s/{profileForm.slug}</span> (Permanent shop slug assigned at registration)
+                  Customer portal: <span className="font-mono text-slate-600 font-semibold">{buildShopPortalUrl(profileForm.slug)}</span> (Permanent shop slug assigned at registration)
                 </p>
               </div>
 

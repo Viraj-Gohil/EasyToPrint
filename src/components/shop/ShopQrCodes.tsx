@@ -13,6 +13,7 @@ import {
   Loader2
 } from 'lucide-react';
 import { authenticatedFetch } from '../../lib/apiConfig';
+import { buildShopPortalUrl } from '../../lib/domainConfig';
 import { generateStandPdf, generateStandPngDataUrl } from '../../lib/counterStandGenerator';
 
 export const ShopQrCodes: React.FC = () => {
@@ -36,9 +37,8 @@ export const ShopQrCodes: React.FC = () => {
   const [orientation, setOrientation] = useState<'PORTRAIT' | 'LANDSCAPE'>('PORTRAIT');
   const [styleMode, setStyleMode] = useState<'STANDARD' | 'MINIMAL' | 'DARK'>('STANDARD');
 
-  // Customer portal URL
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://printflow.in';
-  const shopUrl = `${origin}/s/${activeShop.slug || 'shop'}`;
+  // Customer portal URL (always uses https://easytoprint.app on production so printed QR codes use the official domain)
+  const shopUrl = buildShopPortalUrl(activeShop.slug || 'shop');
 
   // Fetch authoritative permanent 6-digit Shop Code from database/API
   useEffect(() => {

@@ -6,6 +6,7 @@ import { AgentConfig, DiscoveredPrinter, PrintJobItem, PlanEntitlements } from '
 import { M2MCrypto } from '../security/M2MCrypto.js';
 import { getTempSpoolDir } from '../storage/AppPaths.js';
 import { logger } from '../logger/AgentLogger.js';
+import { normalizeAgentServerUrl } from '../../shared/agentDomainConfig.js';
 
 export class ApiClient {
   private config: AgentConfig;
@@ -19,10 +20,7 @@ export class ApiClient {
   }
 
   private normalizeUrl(rawUrl: string): string {
-    const cleaned = (rawUrl || 'https://easytoprint.devpixel.space').trim().replace(/\/+$/, '');
-    return /^https?:\/\/printflow\.devpixel\.space$/i.test(cleaned)
-      ? 'https://easytoprint.devpixel.space'
-      : cleaned;
+    return normalizeAgentServerUrl(rawUrl);
   }
 
   private getBaseUrl(): string {
