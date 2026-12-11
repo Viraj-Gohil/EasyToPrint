@@ -31,11 +31,11 @@ export const CustomerHowItWorks: React.FC<CustomerHowItWorksProps> = ({
         <button
           type="button"
           onClick={onOpenQrScanner}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#00A61C] hover:bg-[#008F25] text-white text-xs sm:text-sm font-bold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-auto"
+          className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-[#00851B] hover:bg-[#006F16] text-white text-sm font-bold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-auto"
         >
-          <QrCode className="w-4 h-4" />
+          <QrCode className="w-4 h-4" aria-hidden="true" />
           <span>Try Scan QR Flow</span>
-          <ArrowRight className="w-3.5 h-3.5" />
+          <ArrowRight className="w-4 h-4" aria-hidden="true" />
         </button>
       </div>
 
@@ -44,15 +44,15 @@ export const CustomerHowItWorks: React.FC<CustomerHowItWorksProps> = ({
         {/* =============================================================== */}
         {/* STEP 1: SCAN THE SHOP QR                                        */}
         {/* =============================================================== */}
-        <div className="rounded-2xl bg-[#009E22] text-white pt-6 px-5 pb-0 flex flex-col justify-between overflow-hidden shadow-md border border-[#00851B]">
+        <div className="rounded-2xl bg-[#00851B] text-white pt-6 px-5 pb-0 flex flex-col justify-between overflow-hidden shadow-md border border-[#006F16]">
           <div className="text-center space-y-2.5 mb-5">
-            <span className="inline-block px-4 py-1 rounded-full bg-white text-[#008F1C] text-[11px] font-extrabold tracking-wider uppercase shadow-2xs">
+            <span className="inline-block px-4 py-1 rounded-full bg-white text-[#007017] text-xs font-extrabold tracking-wider uppercase shadow-2xs">
               STEP 1
             </span>
             <h4 className="text-lg font-extrabold text-white tracking-tight text-balance">
               Scan the Shop QR
             </h4>
-            <p className="text-xs text-white/90 leading-relaxed min-h-[54px]">
+            <p className="text-sm text-white/95 leading-relaxed min-h-[60px]">
               Each EasyToPrint counter has its own unique QR &amp; 6-digit code — scan it using your mobile camera.
             </p>
           </div>
@@ -132,9 +132,9 @@ export const CustomerHowItWorks: React.FC<CustomerHowItWorksProps> = ({
                   <button
                     type="button"
                     onClick={onOpenQrScanner}
-                    className="w-full py-2.5 rounded-xl bg-[#009E22] hover:bg-[#00851B] text-white text-[10.5px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                    className="w-full min-h-[40px] py-2.5 rounded-xl bg-[#00851B] hover:bg-[#006F16] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-xs"
                   >
-                    <QrCode className="w-3.5 h-3.5" />
+                    <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Scan QR</span>
                   </button>
                 </div>
@@ -146,15 +146,15 @@ export const CustomerHowItWorks: React.FC<CustomerHowItWorksProps> = ({
         {/* =============================================================== */}
         {/* STEP 2: UPLOAD YOUR DOCUMENT                                    */}
         {/* =============================================================== */}
-        <div className="rounded-2xl bg-[#009E22] text-white pt-6 px-5 pb-0 flex flex-col justify-between overflow-hidden shadow-md border border-[#00851B]">
+        <div className="rounded-2xl bg-[#00851B] text-white pt-6 px-5 pb-0 flex flex-col justify-between overflow-hidden shadow-md border border-[#006F16]">
           <div className="text-center space-y-2.5 mb-5">
-            <span className="inline-block px-4 py-1 rounded-full bg-white text-[#008F1C] text-[11px] font-extrabold tracking-wider uppercase shadow-2xs">
+            <span className="inline-block px-4 py-1 rounded-full bg-white text-[#007017] text-xs font-extrabold tracking-wider uppercase shadow-2xs">
               STEP 2
             </span>
             <h4 className="text-lg font-extrabold text-white tracking-tight text-balance">
               Upload Your Document
             </h4>
-            <p className="text-xs text-white/90 leading-relaxed min-h-[54px]">
+            <p className="text-sm text-white/95 leading-relaxed min-h-[60px]">
               Choose your required PDF, JPG, or PNG files from your phone or laptop. No account or app required.
             </p>
           </div>
@@ -203,15 +203,15 @@ export const CustomerHowItWorks: React.FC<CustomerHowItWorksProps> = ({
         {/* =============================================================== */}
         {/* STEP 3: SET PRINT PREFERENCE                                    */}
         {/* =============================================================== */}
-        <div className="rounded-2xl bg-[#009E22] text-white pt-6 px-5 pb-0 flex flex-col justify-between overflow-hidden shadow-md border border-[#00851B]">
+        <div className="rounded-2xl bg-[#00851B] text-white pt-6 px-5 pb-0 flex flex-col justify-between overflow-hidden shadow-md border border-[#006F16]">
           <div className="text-center space-y-2.5 mb-5">
-            <span className="inline-block px-4 py-1 rounded-full bg-white text-[#008F1C] text-[11px] font-extrabold tracking-wider uppercase shadow-2xs">
+            <span className="inline-block px-4 py-1 rounded-full bg-white text-[#007017] text-xs font-extrabold tracking-wider uppercase shadow-2xs">
               STEP 3
             </span>
             <h4 className="text-lg font-extrabold text-white tracking-tight text-balance">
               Set Print Preference
             </h4>
-            <p className="text-xs text-white/90 leading-relaxed min-h-[54px]">
+            <p className="text-sm text-white/95 leading-relaxed min-h-[60px]">
               Review &amp; customize copies, B&amp;W or Color, paper size, single/double-sided &amp; orientation with live price calculation.
             </p>
           </div>
@@ -260,15 +260,15 @@ export const CustomerHowItWorks: React.FC<CustomerHowItWorksProps> = ({
         {/* =============================================================== */}
         {/* STEP 4: PAY & COLLECT INSTANTLY                                 */}
         {/* =============================================================== */}
-        <div className="rounded-2xl bg-[#009E22] text-white pt-6 px-5 pb-0 flex flex-col justify-between overflow-hidden shadow-md border border-[#00851B]">
+        <div className="rounded-2xl bg-[#00851B] text-white pt-6 px-5 pb-0 flex flex-col justify-between overflow-hidden shadow-md border border-[#006F16]">
           <div className="text-center space-y-2.5 mb-5">
-            <span className="inline-block px-4 py-1 rounded-full bg-white text-[#008F1C] text-[11px] font-extrabold tracking-wider uppercase shadow-2xs">
+            <span className="inline-block px-4 py-1 rounded-full bg-white text-[#007017] text-xs font-extrabold tracking-wider uppercase shadow-2xs">
               STEP 4
             </span>
             <h4 className="text-lg font-extrabold text-white tracking-tight text-balance">
               Pay &amp; Collect Instantly
             </h4>
-            <p className="text-xs text-white/90 leading-relaxed min-h-[54px]">
+            <p className="text-sm text-white/95 leading-relaxed min-h-[60px]">
               Pay securely via UPI or card — printing starts automatically on the shop counter printer with live tracking.
             </p>
           </div>

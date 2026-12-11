@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 import dns from 'dns';
 import { Pool } from 'pg';
+import { getOrCreateSharedPool } from './repositoryFactory';
 import { encryptSecret, decryptSecret, maskKeyId } from '../lib/crypto/credentialCrypto';
 import { isDatabaseNetworkError } from '../lib/security';
 import {
@@ -207,49 +208,44 @@ export function isValidDatabaseUrl(rawUrl?: string): boolean {
   }
 }
 
-// PostgreSQL Connection Pool (Supabase / Neon PostgreSQL when DATABASE_URL is configured)
-const DEFAULT_SUPABASE_DATABASE_URL = 'postgresql://postgres.rikchucpmlhvkfkmtojl:diWAZPkB69oP7tm2@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres';
+// Never hardcode database credentials. Always read DATABASE_URL strictly from environment.
+function resolvePaymentStorageDatabaseUrl(): string | null {
+  const raw = (process.env.DATABASE_URL || '').trim().replace(/^['"]|['"]$/g, '').trim();
+  if (!raw || !isValidDatabaseUrl(raw)) {
+    return null;
+  }
+  return raw;
+}
+
+export function sanitizePostgresError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Unknown PostgreSQL error');
+  return raw.replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, 'postgresql://[REDACTED]');
+}
+
 let pgPool: Pool | null = null;
-const rawDatabaseUrl = (process.env.DATABASE_URL || DEFAULT_SUPABASE_DATABASE_URL).trim();
-const DATABASE_URL = isValidDatabaseUrl(rawDatabaseUrl) ? rawDatabaseUrl.replace(/^['"]|['"]$/g, '').trim() : DEFAULT_SUPABASE_DATABASE_URL;
 let _overridePoolExplicitlyNull = false;
+let _usingTestPoolOverride = false;
 
 export const isNeonDatabaseConfigured = (): boolean => {
   if (_overridePoolExplicitlyNull) return false;
-  if (process.env.DATABASE_URL !== undefined && process.env.DATABASE_URL.trim() === '') {
-    return false;
+  if (_usingTestPoolOverride && pgPool !== null) return true;
+  const shared = getOrCreateSharedPool();
+  if (shared) {
+    pgPool = shared;
+    return true;
   }
-  if (pgPool !== null) return true;
-  try {
-    const envUrl = (process.env.DATABASE_URL || '').trim().replace(/^['"]|['"]$/g, '');
-    const activeUrl = isValidDatabaseUrl(envUrl) ? envUrl : DATABASE_URL;
-    if (activeUrl && isValidDatabaseUrl(activeUrl)) {
-      pgPool = new Pool({
-        connectionString: activeUrl,
-        max: 5,
-        idleTimeoutMillis: 30_000,
-        connectionTimeoutMillis: 5_000,
-        ssl: activeUrl.includes('localhost') ? false : { rejectUnauthorized: false },
-        lookup: (hostname: string, options: any, callback: any) => {
-          dns.lookup(hostname, { ...options, family: 4 }, callback);
-        }
-      } as any);
-      pgPool.on('error', (err) => {
-        console.warn('[PaymentStorage] Idle PostgreSQL client warning (handled):', err?.message || err);
-      });
-    } else {
-      return false;
-    }
-  } catch (err) {
-    console.warn('[PaymentStorage] Failed to lazy-initialize PostgreSQL connection pool:', err);
-    return false;
-  }
-  return pgPool !== null;
+  return false;
 };
+
+export function assertProductionDatabaseConfigured(): void {
+  if (process.env.NODE_ENV === 'production' && !resolvePaymentStorageDatabaseUrl()) {
+    throw new Error('FATAL: DATABASE_URL environment variable is required in production and must be a valid PostgreSQL connection URI.');
+  }
+}
 
 export function requirePostgresPool(): Pool {
   if (!isNeonDatabaseConfigured() || !pgPool) {
-    const error = new Error('DATABASE_URL is required. Neon PostgreSQL is not configured or unavailable.');
+    const error = new Error('DATABASE_URL is required. PostgreSQL is not configured or unavailable.');
     (error as any).statusCode = 503;
     throw error;
   }
@@ -259,6 +255,69 @@ export function requirePostgresPool(): Pool {
 export function setNeonPoolForTest(pool: Pool | null): void {
   pgPool = pool;
   _overridePoolExplicitlyNull = pool === null;
+  _usingTestPoolOverride = pool !== null;
+}
+
+export function resetTestPoolOverride(): void {
+  pgPool = null;
+  _overridePoolExplicitlyNull = false;
+  _usingTestPoolOverride = false;
+}
+
+export async function consumePersistentRateLimit(params: {
+  bucketKey: string;
+  limit: number;
+  windowMs: number;
+}): Promise<{ allowed: boolean; count: number; remaining: number; resetAtMs: number; retryAfterSeconds: number } | null> {
+  if (!isNeonDatabaseConfigured() || !pgPool) {
+    return null;
+  }
+  const safeLimit = Math.max(1, Math.floor(params.limit));
+  const safeWindowMs = Math.max(1000, Math.floor(params.windowMs));
+  const nowMs = Date.now();
+  const nextResetIso = new Date(nowMs + safeWindowMs).toISOString();
+
+  try {
+    const { rows } = await pgPool.query(
+      `INSERT INTO public.distributed_rate_limits (bucket_key, hit_count, reset_at, updated_at)
+       VALUES ($1, 1, $2::timestamptz, NOW())
+       ON CONFLICT (bucket_key) DO UPDATE SET
+         hit_count = CASE
+           WHEN public.distributed_rate_limits.reset_at <= NOW() THEN 1
+           ELSE public.distributed_rate_limits.hit_count + 1
+         END,
+         reset_at = CASE
+           WHEN public.distributed_rate_limits.reset_at <= NOW() THEN $2::timestamptz
+           ELSE public.distributed_rate_limits.reset_at
+         END,
+         updated_at = NOW()
+       RETURNING hit_count, reset_at`,
+      [params.bucketKey, nextResetIso]
+    );
+    const row = rows[0];
+    if (!row) return null;
+    const count = Number(row.hit_count || 1);
+    const resetAtMs = new Date(row.reset_at).getTime();
+    const allowed = count <= safeLimit;
+    const remaining = Math.max(0, safeLimit - count);
+    const retryAfterSeconds = allowed ? 0 : Math.max(1, Math.ceil((resetAtMs - Date.now()) / 1000));
+    return { allowed, count, remaining, resetAtMs, retryAfterSeconds };
+  } catch (err) {
+    console.warn('[RateLimit] PostgreSQL rate-limit check failed (falling back safely):', sanitizePostgresError(err));
+    return null;
+  }
+}
+
+export async function purgeExpiredRateLimitBuckets(): Promise<number> {
+  if (!isNeonDatabaseConfigured() || !pgPool) return 0;
+  try {
+    const result = await pgPool.query(
+      `DELETE FROM public.distributed_rate_limits WHERE reset_at < NOW() - INTERVAL '5 minutes'`
+    );
+    return Number(result.rowCount || 0);
+  } catch {
+    return 0;
+  }
 }
 
 interface LocalAgentDeviceRecord {
@@ -567,6 +626,46 @@ export async function initializePaymentTables(maxRetries = 3): Promise<void> {
             ALTER TABLE public.printflow_users ADD COLUMN reset_auth_token_expires_at TIMESTAMPTZ;
           END IF;
         END $$;
+
+        CREATE TABLE IF NOT EXISTS public.user_sessions (
+          session_id VARCHAR(128) PRIMARY KEY,
+          user_id VARCHAR(128) NOT NULL,
+          email VARCHAR(255) NOT NULL,
+          role VARCHAR(32) NOT NULL,
+          shop_id VARCHAR(128),
+          full_name VARCHAR(255) NOT NULL,
+          is_mfa_verified BOOLEAN NOT NULL DEFAULT FALSE,
+          auth_scope VARCHAR(32) NOT NULL DEFAULT 'FULL',
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          expires_at TIMESTAMPTZ NOT NULL,
+          last_active_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          revoked_at TIMESTAMPTZ
+        );
+        CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON public.user_sessions (user_id);
+        CREATE INDEX IF NOT EXISTS idx_user_sessions_expires_at ON public.user_sessions (expires_at);
+
+        CREATE TABLE IF NOT EXISTS public.revoked_tokens (
+          jti VARCHAR(128) PRIMARY KEY,
+          user_id VARCHAR(128),
+          revoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          expires_at TIMESTAMPTZ NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires_at ON public.revoked_tokens (expires_at);
+
+        CREATE TABLE IF NOT EXISTS public.user_session_cutoffs (
+          user_id VARCHAR(128) PRIMARY KEY,
+          revoked_before TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS public.user_mfa_credentials (
+          user_id VARCHAR(128) PRIMARY KEY,
+          encrypted_secret TEXT NOT NULL,
+          hashed_recovery_codes JSONB NOT NULL DEFAULT '[]'::jsonb,
+          is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+          enrolled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
 
         CREATE TABLE IF NOT EXISTS public.platform_maintenance_mode (
           id VARCHAR(32) PRIMARY KEY DEFAULT 'current',
@@ -1268,6 +1367,63 @@ export async function initializePaymentTables(maxRetries = 3): Promise<void> {
           SELECT 1 FROM public.subscription_history h
           WHERE h.subscription_id = s.id AND h.event_type IN ('FIRST_PURCHASE', 'RENEWAL', 'UPGRADE', 'DOWNGRADE')
         );
+
+        -- P1-10: Transactional Payment Activation Outbox (guarantees webhook-to-job activation recovery)
+        CREATE TABLE IF NOT EXISTS public.payment_activation_outbox (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          webhook_event_id TEXT NOT NULL,
+          event_type TEXT NOT NULL,
+          provider_order_id TEXT NOT NULL,
+          provider_payment_id TEXT NOT NULL,
+          shop_id TEXT,
+          amount_minor BIGINT,
+          currency VARCHAR(10) NOT NULL DEFAULT 'INR',
+          payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+          status VARCHAR(24) NOT NULL DEFAULT 'PENDING' CHECK (
+            status IN ('PENDING', 'PROCESSING', 'COMPLETED', 'FAILED', 'DEAD_LETTER')
+          ),
+          attempts INT NOT NULL DEFAULT 0,
+          max_attempts INT NOT NULL DEFAULT 8,
+          next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          last_error TEXT,
+          activated_job_id TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          UNIQUE (provider_order_id, provider_payment_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_payment_activation_outbox_due
+          ON public.payment_activation_outbox (status, next_attempt_at ASC)
+          WHERE status IN ('PENDING', 'FAILED');
+
+        -- P1-12: Persistent PostgreSQL Rate Limit Buckets (survives server restarts & multi-instance deploys)
+        CREATE TABLE IF NOT EXISTS public.distributed_rate_limits (
+          bucket_key VARCHAR(255) PRIMARY KEY,
+          hit_count INT NOT NULL DEFAULT 1,
+          reset_at TIMESTAMPTZ NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_distributed_rate_limits_reset
+          ON public.distributed_rate_limits (reset_at ASC);
+
+        -- P1-11: High-value operational indexes for live queue, payment lookups & webhook auditing
+        CREATE INDEX IF NOT EXISTS idx_print_agent_jobs_shop_updated
+          ON public.print_agent_jobs (shop_id, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_staged_checkout_files_session_shop_expires
+          ON public.staged_checkout_files (checkout_session_id, shop_id, expires_at);
+
+        DO $$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'payment_orders') THEN
+            CREATE INDEX IF NOT EXISTS idx_payment_orders_session_shop_status
+              ON public.payment_orders (checkout_session_id, shop_id, status)
+              WHERE checkout_session_id IS NOT NULL;
+          END IF;
+
+          IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'razorpay_webhook_events') THEN
+            CREATE INDEX IF NOT EXISTS idx_razorpay_webhook_events_status_received
+              ON public.razorpay_webhook_events (processing_status, received_at DESC);
+          END IF;
+        END $$;
       `);
 
       console.log('[PaymentStorage] Supabase PostgreSQL payment and PrintFlow Agent tables verified successfully.');
@@ -2835,19 +2991,15 @@ export async function resolvePrintFlowShopId(shopId: string): Promise<string> {
       }
     }
 
-    const defaultRes = await pool.query(
-      `SELECT id::text FROM public.shops ORDER BY created_at ASC LIMIT 1`
-    );
-    if (defaultRes.rowCount && defaultRes.rows[0].id) {
-      return String(defaultRes.rows[0].id);
-    }
+    // Never silently map an unknown or unmapped shop identifier onto another tenant's shop UUID.
+    return cleanId;
   } catch (err: any) {
     if (!isDatabaseNetworkError(err)) {
-      console.warn('[resolvePrintFlowShopId] Warning during shop resolution:', err);
+      console.warn('[resolvePrintFlowShopId] Warning during shop resolution:', sanitizePostgresError(err));
     }
   }
 
-  return 'a001a111-0000-0000-0000-000000000001';
+  return cleanId;
 }
 
 /**
@@ -6437,5 +6589,286 @@ export async function releaseStorageUsage(shopId: string, fileSizeBytes: number)
     }
   }
 }
+
+// ============================================================================
+// DURABLE SESSION, REVOCATION & MFA STORAGE (P0-03 & P0-06)
+// ============================================================================
+
+export interface DurableSessionRecord {
+  sessionId: string;
+  userId: string;
+  email: string;
+  role: 'CUSTOMER' | 'SHOP_OWNER' | 'ADMIN';
+  shopId?: string;
+  fullName: string;
+  isMfaVerified: boolean;
+  authScope: 'FULL' | 'MFA_ENROLL_ONLY' | 'MFA_STEP_UP';
+  createdAt: number;
+  expiresAt: number;
+  lastActiveAt: number;
+  revokedAt?: number | null;
+}
+
+export interface DurableMfaCredential {
+  userId: string;
+  secretBase32: string;
+  hashedRecoveryCodes: string[];
+  isEnabled: boolean;
+  enrolledAt: string;
+}
+
+const inMemoryDurableMfa = new Map<string, DurableMfaCredential>();
+
+export async function persistDurableUserSession(
+  session: Omit<DurableSessionRecord, 'lastActiveAt'> & { lastActiveAt?: number }
+): Promise<void> {
+  if (!isNeonDatabaseConfigured() || !pgPool) return;
+  try {
+    await pgPool.query(
+      `INSERT INTO public.user_sessions
+        (session_id, user_id, email, role, shop_id, full_name, is_mfa_verified, auth_scope, created_at, expires_at, last_active_at, revoked_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, to_timestamp($9 / 1000.0), to_timestamp($10 / 1000.0), to_timestamp($11 / 1000.0), NULL)
+       ON CONFLICT (session_id) DO UPDATE SET
+         is_mfa_verified = EXCLUDED.is_mfa_verified,
+         auth_scope = EXCLUDED.auth_scope,
+         expires_at = EXCLUDED.expires_at,
+         last_active_at = EXCLUDED.last_active_at,
+         revoked_at = NULL`,
+      [
+        session.sessionId,
+        session.userId,
+        session.email.toLowerCase(),
+        session.role,
+        session.shopId || null,
+        session.fullName,
+        Boolean(session.isMfaVerified),
+        session.authScope || 'FULL',
+        session.createdAt,
+        session.expiresAt,
+        session.lastActiveAt ?? session.createdAt ?? Date.now()
+      ]
+    );
+  } catch (err) {
+    console.warn('[PaymentStorage] Failed to persist durable user session:', sanitizePostgresError(err));
+  }
+}
+
+export async function getDurableUserSession(sessionId: string): Promise<DurableSessionRecord | null> {
+  if (!sessionId || !isNeonDatabaseConfigured() || !pgPool) return null;
+  try {
+    const res = await pgPool.query(
+      `SELECT session_id, user_id, email, role, shop_id, full_name, is_mfa_verified, auth_scope,
+              EXTRACT(EPOCH FROM created_at) * 1000 AS created_at_ms,
+              EXTRACT(EPOCH FROM expires_at) * 1000 AS expires_at_ms,
+              EXTRACT(EPOCH FROM last_active_at) * 1000 AS last_active_at_ms,
+              EXTRACT(EPOCH FROM revoked_at) * 1000 AS revoked_at_ms
+       FROM public.user_sessions
+       WHERE session_id = $1
+       LIMIT 1`,
+      [sessionId]
+    );
+    if (!res.rows || res.rows.length === 0) return null;
+    const row = res.rows[0];
+    return {
+      sessionId: row.session_id,
+      userId: row.user_id,
+      email: row.email,
+      role: row.role,
+      shopId: row.shop_id || undefined,
+      fullName: row.full_name,
+      isMfaVerified: Boolean(row.is_mfa_verified),
+      authScope: (row.auth_scope || 'FULL') as DurableSessionRecord['authScope'],
+      createdAt: Math.round(Number(row.created_at_ms)),
+      expiresAt: Math.round(Number(row.expires_at_ms)),
+      lastActiveAt: Math.round(Number(row.last_active_at_ms)),
+      revokedAt: row.revoked_at_ms ? Math.round(Number(row.revoked_at_ms)) : null
+    };
+  } catch (err) {
+    console.warn('[PaymentStorage] Failed to read durable user session:', sanitizePostgresError(err));
+    return null;
+  }
+}
+
+export async function touchDurableUserSession(sessionId: string, expiresAtMs?: number): Promise<void> {
+  if (!sessionId || !isNeonDatabaseConfigured() || !pgPool) return;
+  try {
+    if (expiresAtMs) {
+      await pgPool.query(
+        `UPDATE public.user_sessions
+         SET last_active_at = NOW(), expires_at = GREATEST(expires_at, to_timestamp($2 / 1000.0))
+         WHERE session_id = $1 AND revoked_at IS NULL`,
+        [sessionId, expiresAtMs]
+      );
+    } else {
+      await pgPool.query(
+        `UPDATE public.user_sessions SET last_active_at = NOW() WHERE session_id = $1 AND revoked_at IS NULL`,
+        [sessionId]
+      );
+    }
+  } catch {}
+}
+
+export async function revokeDurableUserSession(sessionId: string): Promise<void> {
+  if (!sessionId || !isNeonDatabaseConfigured() || !pgPool) return;
+  try {
+    await pgPool.query(
+      `UPDATE public.user_sessions SET revoked_at = NOW() WHERE session_id = $1`,
+      [sessionId]
+    );
+  } catch (err) {
+    console.warn('[PaymentStorage] Failed to revoke durable user session:', sanitizePostgresError(err));
+  }
+}
+
+export async function revokeAllDurableSessionsForUser(userId: string): Promise<void> {
+  if (!userId || !isNeonDatabaseConfigured() || !pgPool) return;
+  try {
+    await pgPool.query(
+      `UPDATE public.user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId]
+    );
+    await pgPool.query(
+      `INSERT INTO public.user_session_cutoffs (user_id, revoked_before, updated_at)
+       VALUES ($1, NOW(), NOW())
+       ON CONFLICT (user_id) DO UPDATE SET revoked_before = NOW(), updated_at = NOW()`,
+      [userId]
+    );
+  } catch (err) {
+    console.warn('[PaymentStorage] Failed to revoke all durable sessions for user:', sanitizePostgresError(err));
+  }
+}
+
+export async function getDurableUserSessionCutoff(userId: string): Promise<number | null> {
+  if (!userId || !isNeonDatabaseConfigured() || !pgPool) return null;
+  try {
+    const res = await pgPool.query(
+      `SELECT EXTRACT(EPOCH FROM revoked_before) * 1000 AS cutoff_ms FROM public.user_session_cutoffs WHERE user_id = $1 LIMIT 1`,
+      [userId]
+    );
+    if (!res.rows || res.rows.length === 0) return null;
+    return Math.round(Number(res.rows[0].cutoff_ms));
+  } catch {
+    return null;
+  }
+}
+
+export async function persistRevokedJwtToken(jti: string, userId?: string, expiresAtMs?: number): Promise<void> {
+  if (!jti || !isNeonDatabaseConfigured() || !pgPool) return;
+  const expMs = expiresAtMs || Date.now() + 24 * 60 * 60 * 1000;
+  try {
+    await pgPool.query(
+      `INSERT INTO public.revoked_tokens (jti, user_id, revoked_at, expires_at)
+       VALUES ($1, $2, NOW(), to_timestamp($3 / 1000.0))
+       ON CONFLICT (jti) DO NOTHING`,
+      [jti, userId || null, expMs]
+    );
+  } catch (err) {
+    console.warn('[PaymentStorage] Failed to persist revoked JWT token:', sanitizePostgresError(err));
+  }
+}
+
+export async function isJwtTokenRevokedDurable(jti: string): Promise<boolean> {
+  if (!jti || !isNeonDatabaseConfigured() || !pgPool) return false;
+  try {
+    const res = await pgPool.query(
+      `SELECT 1 FROM public.revoked_tokens WHERE jti = $1 LIMIT 1`,
+      [jti]
+    );
+    return Boolean(res.rowCount && res.rowCount > 0);
+  } catch {
+    return false;
+  }
+}
+
+export async function saveDurableUserMfaCredential(params: {
+  userId: string;
+  secretBase32: string;
+  hashedRecoveryCodes: string[];
+  isEnabled?: boolean;
+}): Promise<void> {
+  const isEnabled = params.isEnabled !== undefined ? params.isEnabled : true;
+  const nowIso = new Date().toISOString();
+
+  inMemoryDurableMfa.set(params.userId, {
+    userId: params.userId,
+    secretBase32: params.secretBase32,
+    hashedRecoveryCodes: [...params.hashedRecoveryCodes],
+    isEnabled,
+    enrolledAt: nowIso
+  });
+
+  if (!isNeonDatabaseConfigured() || !pgPool) return;
+  const encryptedSecret = encryptSecret(params.secretBase32);
+  await pgPool.query(
+    `INSERT INTO public.user_mfa_credentials (user_id, encrypted_secret, hashed_recovery_codes, is_enabled, enrolled_at, updated_at)
+     VALUES ($1, $2, $3::jsonb, $4, NOW(), NOW())
+     ON CONFLICT (user_id) DO UPDATE SET
+       encrypted_secret = EXCLUDED.encrypted_secret,
+       hashed_recovery_codes = EXCLUDED.hashed_recovery_codes,
+       is_enabled = EXCLUDED.is_enabled,
+       updated_at = NOW()`,
+    [params.userId, encryptedSecret, JSON.stringify(params.hashedRecoveryCodes), isEnabled]
+  );
+}
+
+export async function getDurableUserMfaCredential(userId: string): Promise<DurableMfaCredential | null> {
+  if (!userId) return null;
+
+  if (isNeonDatabaseConfigured() && pgPool) {
+    try {
+      const res = await pgPool.query(
+        `SELECT user_id, encrypted_secret, hashed_recovery_codes, is_enabled, enrolled_at
+         FROM public.user_mfa_credentials
+         WHERE user_id = $1
+         LIMIT 1`,
+        [userId]
+      );
+      if (res.rows && res.rows.length > 0) {
+        const row = res.rows[0];
+        const secretBase32 = decryptSecret(row.encrypted_secret);
+        const hashedRecoveryCodes = Array.isArray(row.hashed_recovery_codes)
+          ? row.hashed_recovery_codes
+          : typeof row.hashed_recovery_codes === 'string'
+            ? JSON.parse(row.hashed_recovery_codes)
+            : [];
+        const record: DurableMfaCredential = {
+          userId: row.user_id,
+          secretBase32,
+          hashedRecoveryCodes,
+          isEnabled: Boolean(row.is_enabled),
+          enrolledAt: row.enrolled_at ? new Date(row.enrolled_at).toISOString() : new Date().toISOString()
+        };
+        inMemoryDurableMfa.set(userId, record);
+        return record;
+      }
+      return null;
+    } catch (err) {
+      console.warn('[PaymentStorage] Failed to load durable MFA credential:', sanitizePostgresError(err));
+    }
+  }
+
+  return inMemoryDurableMfa.get(userId) || null;
+}
+
+export async function updateDurableUserMfaRecoveryCodes(userId: string, remainingHashedCodes: string[]): Promise<void> {
+  const existing = inMemoryDurableMfa.get(userId);
+  if (existing) {
+    existing.hashedRecoveryCodes = [...remainingHashedCodes];
+  }
+  if (!isNeonDatabaseConfigured() || !pgPool) return;
+  await pgPool.query(
+    `UPDATE public.user_mfa_credentials
+     SET hashed_recovery_codes = $1::jsonb, updated_at = NOW()
+     WHERE user_id = $2`,
+    [JSON.stringify(remainingHashedCodes), userId]
+  );
+}
+
+export async function deleteDurableUserMfaCredential(userId: string): Promise<void> {
+  inMemoryDurableMfa.delete(userId);
+  if (!isNeonDatabaseConfigured() || !pgPool) return;
+  await pgPool.query(`DELETE FROM public.user_mfa_credentials WHERE user_id = $1`, [userId]);
+}
+
 
 

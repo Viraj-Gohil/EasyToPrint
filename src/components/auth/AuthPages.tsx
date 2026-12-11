@@ -31,7 +31,7 @@ import {
 import { Button } from '../ui/Button';
 import { Chip } from '../ui/Chip';
 import { ADMIN_DASHBOARD_PATH } from '../../lib/adminConfig';
-import { apiUrl, parseJsonResponse } from '../../lib/apiConfig';
+import { apiUrl, parseJsonResponse, setInMemoryAccessToken } from '../../lib/apiConfig';
 
 interface AuthPagesProps {
   initialView?: 'login' | 'register' | 'forgot' | 'reset-password';
@@ -410,7 +410,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
       setIsSubmitting(false);
       if (parsed.ok && parsed.data?.success) {
         if (parsed.data.accessToken) {
-          localStorage.setItem('printflow_access_token', parsed.data.accessToken);
+          setInMemoryAccessToken(parsed.data.accessToken);
         }
         window.location.href = '/shop/dashboard';
       } else {
@@ -731,10 +731,10 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                     aria-invalid={!!loginEmailError}
                     aria-describedby={loginEmailError ? 'login-email-error' : undefined}
                     disabled={isSubmitting}
-                    className={`w-full pl-10 pr-4 h-11 bg-[#F7F8F7] border rounded-xl text-xs sm:text-sm text-[#111111] placeholder:text-[#646B65] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
+                    className={`w-full pl-10 pr-4 h-11 bg-[#F7F8F7] border rounded-xl text-base sm:text-sm text-[#111111] placeholder:text-[#4B554D] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
                       loginEmailError
                         ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20 bg-red-50/20'
-                        : 'border-[#E1E7E1] focus:border-[#00B32D] focus:ring-[#00B32D]/20'
+                        : 'border-[#E1E7E1] focus:border-[#00851B] focus:ring-[#00851B]/20'
                     }`}
                   />
                 </div>
@@ -758,13 +758,13 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                       setErrorMessage(null);
                       setView('forgot');
                     }}
-                    className="text-xs font-bold text-[#00B32D] hover:text-[#008F25] hover:underline cursor-pointer"
+                    className="min-h-[36px] text-xs font-bold text-[#007017] hover:text-[#00851B] hover:underline cursor-pointer"
                   >
                     Forgot password?
                   </button>
                 </div>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-[#646B65] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Lock className="w-4 h-4 text-[#4B554D] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     id="login-password"
                     name="password"
@@ -780,17 +780,17 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                     aria-invalid={!!loginPasswordError}
                     aria-describedby={loginPasswordError ? 'login-password-error' : undefined}
                     disabled={isSubmitting}
-                    className={`w-full pl-10 pr-10 h-11 bg-[#F7F8F7] border rounded-xl text-xs sm:text-sm text-[#111111] placeholder:text-[#646B65] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
+                    className={`w-full pl-10 pr-12 h-11 bg-[#F7F8F7] border rounded-xl text-base sm:text-sm text-[#111111] placeholder:text-[#4B554D] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
                       loginPasswordError
                         ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20 bg-red-50/20'
-                        : 'border-[#E1E7E1] focus:border-[#00B32D] focus:ring-[#00B32D]/20'
+                        : 'border-[#E1E7E1] focus:border-[#00851B] focus:ring-[#00851B]/20'
                     }`}
                   />
                   <button
                     type="button"
                     tabIndex={0}
                     onClick={() => setShowLoginPassword((prev) => !prev)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#646B65] hover:text-[#111111] focus:outline-none p-1 rounded-md transition-colors"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] flex items-center justify-center text-[#4B554D] hover:text-[#111111] rounded-lg transition-colors cursor-pointer"
                     aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
                   >
                     {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -808,7 +808,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="w-full mt-2 inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#00B32D] hover:bg-[#008F25] text-white text-sm font-bold shadow-md shadow-emerald-500/20 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                className="w-full min-h-[48px] mt-2 inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#00851B] hover:bg-[#007017] text-white text-sm font-bold shadow-md shadow-emerald-500/20 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
               >
                 {isSubmitting ? (
                   <>
@@ -854,10 +854,10 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                         aria-invalid={!!regShopError}
                         aria-describedby={regShopError ? 'reg-shop-error' : undefined}
                         disabled={isSubmitting}
-                        className={`w-full pl-9 pr-3 h-10 bg-[#F7F8F7] border rounded-xl text-xs sm:text-sm text-[#111111] placeholder:text-[#646B65] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
+                        className={`w-full pl-9 pr-3 h-11 bg-[#F7F8F7] border rounded-xl text-base sm:text-sm text-[#111111] placeholder:text-[#4B554D] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
                           regShopError
                             ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20 bg-red-50/20'
-                            : 'border-[#E1E7E1] focus:border-[#00B32D] focus:ring-[#00B32D]/20'
+                            : 'border-[#E1E7E1] focus:border-[#00851B] focus:ring-[#00851B]/20'
                         }`}
                       />
                     </div>
@@ -874,7 +874,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                       City <span className="text-red-500">*</span>
                     </label>
                     <div className="relative">
-                      <MapPin className="w-4 h-4 text-[#646B65] absolute left-3 top-3 pointer-events-none" />
+                      <MapPin className="w-4 h-4 text-[#4B554D] absolute left-3 top-3.5 pointer-events-none" />
                       <input
                         id="reg-city"
                         name="city"
@@ -886,10 +886,10 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                         aria-invalid={!!regCityError}
                         aria-describedby={regCityError ? 'reg-city-error' : undefined}
                         disabled={isSubmitting}
-                        className={`w-full pl-9 pr-3 h-10 bg-[#F7F8F7] border rounded-xl text-xs sm:text-sm text-[#111111] placeholder:text-[#646B65] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
+                        className={`w-full pl-9 pr-3 h-11 bg-[#F7F8F7] border rounded-xl text-base sm:text-sm text-[#111111] placeholder:text-[#4B554D] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
                           regCityError
                             ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20 bg-red-50/20'
-                            : 'border-[#E1E7E1] focus:border-[#00B32D] focus:ring-[#00B32D]/20'
+                            : 'border-[#E1E7E1] focus:border-[#00851B] focus:ring-[#00851B]/20'
                         }`}
                       />
                     </div>
@@ -907,7 +907,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                     Full Shop Address <span className="text-red-500">*</span>
                   </label>
                   <div className="relative">
-                    <MapPin className="w-4 h-4 text-[#646B65] absolute left-3 top-3 pointer-events-none" />
+                    <MapPin className="w-4 h-4 text-[#4B554D] absolute left-3 top-3 pointer-events-none" />
                     <textarea
                       id="reg-shop-address"
                       name="shopAddress"
@@ -919,10 +919,10 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                       aria-invalid={!!regAddressError}
                       aria-describedby={regAddressError ? 'reg-address-error' : undefined}
                       disabled={isSubmitting}
-                      className={`w-full pl-9 pr-3 py-2 bg-[#F7F8F7] border rounded-xl text-xs sm:text-sm text-[#111111] placeholder:text-[#646B65] focus:outline-none focus:ring-2 focus:bg-white transition-all resize-none ${
+                      className={`w-full pl-9 pr-3 py-2.5 bg-[#F7F8F7] border rounded-xl text-base sm:text-sm text-[#111111] placeholder:text-[#4B554D] focus:outline-none focus:ring-2 focus:bg-white transition-all resize-none ${
                         regAddressError
                           ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20 bg-red-50/20'
-                          : 'border-[#E1E7E1] focus:border-[#00B32D] focus:ring-[#00B32D]/20'
+                          : 'border-[#E1E7E1] focus:border-[#00851B] focus:ring-[#00851B]/20'
                       }`}
                     />
                   </div>
@@ -959,10 +959,10 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                       aria-invalid={!!regOwnerError}
                       aria-describedby={regOwnerError ? 'reg-owner-error' : undefined}
                       disabled={isSubmitting}
-                      className={`w-full pl-9 pr-3 h-10 bg-[#F7F8F7] border rounded-xl text-xs sm:text-sm text-[#111111] placeholder:text-[#646B65] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
+                      className={`w-full pl-9 pr-3 h-11 bg-[#F7F8F7] border rounded-xl text-base sm:text-sm text-[#111111] placeholder:text-[#4B554D] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
                         regOwnerError
                           ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20 bg-red-50/20'
-                          : 'border-[#E1E7E1] focus:border-[#00B32D] focus:ring-[#00B32D]/20'
+                          : 'border-[#E1E7E1] focus:border-[#00851B] focus:ring-[#00851B]/20'
                       }`}
                     />
                   </div>
@@ -980,7 +980,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                       Business Email Address <span className="text-red-500">*</span>
                     </label>
                     <div className="relative">
-                      <Mail className="w-4 h-4 text-[#646B65] absolute left-3 top-3 pointer-events-none" />
+                      <Mail className="w-4 h-4 text-[#4B554D] absolute left-3 top-3.5 pointer-events-none" />
                       <input
                         id="reg-email"
                         name="email"
@@ -999,10 +999,10 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                         aria-invalid={!!regEmailError || !!emailExistsError}
                         aria-describedby={regEmailError || emailExistsError ? 'reg-email-error' : undefined}
                         disabled={isSubmitting}
-                        className={`w-full pl-9 pr-3 h-10 bg-[#F7F8F7] border rounded-xl text-xs sm:text-sm text-[#111111] placeholder:text-[#646B65] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
+                        className={`w-full pl-9 pr-3 h-11 bg-[#F7F8F7] border rounded-xl text-base sm:text-sm text-[#111111] placeholder:text-[#4B554D] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
                           regEmailError || emailExistsError
                             ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20 bg-red-50/20'
-                            : 'border-[#E1E7E1] focus:border-[#00B32D] focus:ring-[#00B32D]/20'
+                            : 'border-[#E1E7E1] focus:border-[#00851B] focus:ring-[#00851B]/20'
                         }`}
                       />
                     </div>
@@ -1025,7 +1025,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                       Mobile Number <span className="text-red-500">*</span>
                     </label>
                     <div className="relative">
-                      <Phone className="w-4 h-4 text-[#646B65] absolute left-3 top-3 pointer-events-none" />
+                      <Phone className="w-4 h-4 text-[#4B554D] absolute left-3 top-3.5 pointer-events-none" />
                       <input
                         id="reg-phone"
                         name="phone"
@@ -1045,10 +1045,10 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                         aria-invalid={!!regPhoneError || !!phoneExistsError}
                         aria-describedby={regPhoneError || phoneExistsError ? 'reg-phone-error' : undefined}
                         disabled={isSubmitting}
-                        className={`w-full pl-9 pr-3 h-10 bg-[#F7F8F7] border rounded-xl text-xs sm:text-sm font-mono text-[#111111] placeholder:text-[#646B65] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
+                        className={`w-full pl-9 pr-3 h-11 bg-[#F7F8F7] border rounded-xl text-base sm:text-sm font-mono text-[#111111] placeholder:text-[#4B554D] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
                           regPhoneError || phoneExistsError
                             ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20 bg-red-50/20'
-                            : 'border-[#E1E7E1] focus:border-[#00B32D] focus:ring-[#00B32D]/20'
+                            : 'border-[#E1E7E1] focus:border-[#00851B] focus:ring-[#00851B]/20'
                         }`}
                       />
                     </div>
@@ -1070,7 +1070,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
 
               {/* Group 3: Account Credentials */}
               <div className="space-y-3">
-                <span className="text-[11px] uppercase font-mono tracking-wider font-semibold text-[#008F25] block border-b border-[#E1E7E1] pb-1">
+                <span className="text-[11px] uppercase font-mono tracking-wider font-semibold text-[#007017] block border-b border-[#E1E7E1] pb-1">
                   3. Account Credentials
                 </span>
 
@@ -1079,7 +1079,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                     Create Password <span className="text-red-500">*</span>
                   </label>
                   <div className="relative">
-                    <Lock className="w-4 h-4 text-[#646B65] absolute left-3 top-3 pointer-events-none" />
+                    <Lock className="w-4 h-4 text-[#4B554D] absolute left-3 top-3.5 pointer-events-none" />
                     <input
                       id="reg-password"
                       name="password"
@@ -1092,17 +1092,17 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                       aria-invalid={!!regPassError}
                       aria-describedby={regPassError ? 'reg-pass-error' : undefined}
                       disabled={isSubmitting}
-                      className={`w-full pl-9 pr-10 h-10 bg-[#F7F8F7] border rounded-xl text-xs sm:text-sm text-[#111111] placeholder:text-[#646B65] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
+                      className={`w-full pl-9 pr-12 h-11 bg-[#F7F8F7] border rounded-xl text-base sm:text-sm text-[#111111] placeholder:text-[#4B554D] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
                         regPassError
                           ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20 bg-red-50/20'
-                          : 'border-[#E1E7E1] focus:border-[#00B32D] focus:ring-[#00B32D]/20'
+                          : 'border-[#E1E7E1] focus:border-[#00851B] focus:ring-[#00851B]/20'
                       }`}
                     />
                     <button
                       type="button"
                       tabIndex={0}
                       onClick={() => setShowRegisterPassword((prev) => !prev)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#646B65] hover:text-[#111111] p-1 rounded-md transition-colors"
+                      className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] flex items-center justify-center text-[#4B554D] hover:text-[#111111] rounded-lg transition-colors cursor-pointer"
                       aria-label={showRegisterPassword ? 'Hide password' : 'Show password'}
                     >
                       {showRegisterPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -1180,7 +1180,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                   <button
                     type="submit"
                     disabled={!isFormValid || isSubmitting}
-                    className="w-full mt-2 inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#00B32D] hover:bg-[#008F25] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-bold shadow-md shadow-emerald-500/20 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                    className="w-full min-h-[48px] mt-2 inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#00851B] hover:bg-[#007017] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-bold shadow-md shadow-emerald-500/20 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
                   >
                     {isSubmitting ? (
                       <>
@@ -1209,7 +1209,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                   Email Address <span className="text-red-500">*</span>
                 </label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-[#646B65] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Mail className="w-4 h-4 text-[#4B554D] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     id="forgot-email"
                     name="email"
@@ -1225,10 +1225,10 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                     aria-invalid={!!forgotEmailError}
                     aria-describedby={forgotEmailError ? 'forgot-email-error' : undefined}
                     disabled={isSubmitting}
-                    className={`w-full pl-10 pr-4 h-11 bg-[#F7F8F7] border rounded-xl text-xs sm:text-sm text-[#111111] placeholder:text-[#646B65] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
+                    className={`w-full pl-10 pr-4 h-11 bg-[#F7F8F7] border rounded-xl text-base sm:text-sm text-[#111111] placeholder:text-[#4B554D] focus:outline-none focus:ring-2 focus:bg-white transition-all ${
                       forgotEmailError
                         ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20 bg-red-50/20'
-                        : 'border-[#E1E7E1] focus:border-[#00B32D] focus:ring-[#00B32D]/20'
+                        : 'border-[#E1E7E1] focus:border-[#00851B] focus:ring-[#00851B]/20'
                     }`}
                   />
                 </div>
@@ -1357,12 +1357,13 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                     value={newResetPassword}
                     onChange={(e) => setNewResetPassword(e.target.value)}
                     disabled={isSubmitting}
-                    className="w-full pl-10 pr-10 h-11 bg-[#F7F8F7] border border-[#E1E7E1] rounded-xl text-xs sm:text-sm text-[#111111] placeholder:text-[#646B65] focus:outline-none focus:ring-2 focus:ring-[#00B32D] focus:bg-white transition-all"
+                    className="w-full pl-10 pr-12 h-11 bg-[#F7F8F7] border border-[#E1E7E1] rounded-xl text-base sm:text-sm text-[#111111] placeholder:text-[#4B554D] focus:outline-none focus:ring-2 focus:ring-[#00851B] focus:bg-white transition-all"
                   />
                   <button
                     type="button"
+                    aria-label={showNewResetPassword ? 'Hide new password' : 'Show new password'}
                     onClick={() => setShowNewResetPassword((prev) => !prev)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#646B65] hover:text-[#111111] p-1 rounded-md transition-colors"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] flex items-center justify-center text-[#4B554D] hover:text-[#111111] rounded-lg transition-colors cursor-pointer"
                   >
                     {showNewResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -1377,10 +1378,10 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                       <div className={`rounded-full transition-all duration-300 ${resetPasswordStrength.score === 3 ? 'bg-[#00B32D]' : 'bg-[#E1E7E1]'}`} />
                     </div>
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className={`font-bold uppercase tracking-wider ${resetPasswordStrength.score === 1 ? 'text-red-600' : resetPasswordStrength.score === 2 ? 'text-amber-600' : 'text-[#00B32D]'}`}>
+                      <span className={`font-bold uppercase tracking-wider ${resetPasswordStrength.score === 1 ? 'text-red-600' : resetPasswordStrength.score === 2 ? 'text-amber-600' : 'text-[#00851B]'}`}>
                         {resetPasswordStrength.strength}
                       </span>
-                      <span className={resetPasswordStrength.score === 3 ? 'text-[#008F25] font-medium' : 'text-[#646B65]'}>
+                      <span className={resetPasswordStrength.score === 3 ? 'text-[#007017] font-medium' : 'text-[#4B554D]'}>
                         {resetPasswordStrength.score === 3 ? 'Strong password.' : 'At least 12 chars with upper, lower, number & special char.'}
                       </span>
                     </div>
@@ -1393,7 +1394,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                   Confirm New Password <span className="text-red-500">*</span>
                 </label>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-[#646B65] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Lock className="w-4 h-4 text-[#4B554D] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     id="confirm-reset-password"
                     type={showConfirmResetPassword ? 'text' : 'password'}
@@ -1401,12 +1402,13 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                     value={confirmResetPassword}
                     onChange={(e) => setConfirmResetPassword(e.target.value)}
                     disabled={isSubmitting}
-                    className="w-full pl-10 pr-10 h-11 bg-[#F7F8F7] border border-[#E1E7E1] rounded-xl text-xs sm:text-sm text-[#111111] placeholder:text-[#646B65] focus:outline-none focus:ring-2 focus:ring-[#00B32D] focus:bg-white transition-all"
+                    className="w-full pl-10 pr-12 h-11 bg-[#F7F8F7] border border-[#E1E7E1] rounded-xl text-base sm:text-sm text-[#111111] placeholder:text-[#4B554D] focus:outline-none focus:ring-2 focus:ring-[#00851B] focus:bg-white transition-all"
                   />
                   <button
                     type="button"
+                    aria-label={showConfirmResetPassword ? 'Hide confirmation password' : 'Show confirmation password'}
                     onClick={() => setShowConfirmResetPassword((prev) => !prev)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#646B65] hover:text-[#111111] p-1 rounded-md transition-colors"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] flex items-center justify-center text-[#4B554D] hover:text-[#111111] rounded-lg transition-colors cursor-pointer"
                   >
                     {showConfirmResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>

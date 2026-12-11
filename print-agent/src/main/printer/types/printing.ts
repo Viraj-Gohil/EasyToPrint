@@ -43,6 +43,14 @@ export interface UniversalPrintRequest {
   onProgress?: (stage: 'VALIDATING' | 'RENDERING' | 'SUBMITTING' | 'SPOOLER_TRACKING', percent?: number) => void;
 }
 
+export type SpoolerOutcome =
+  | 'COMPLETED'
+  | 'PRINTING'
+  | 'SUBMITTED'
+  | 'FAILED'
+  | 'UNKNOWN'
+  | 'NEEDS_CONFIRMATION';
+
 export interface UniversalPrintResult {
   success: boolean;
   submitted: boolean;
@@ -52,6 +60,9 @@ export interface UniversalPrintResult {
   totalPages: number;
   copies: number;
   spoolerJobId?: number;
+  spoolerOutcome?: SpoolerOutcome;
+  pagesPrinted?: number;
+  spoolerEvidence?: string;
   errorCode?: UniversalErrorCode;
   errorMessage?: string;
   exitCode?: number;
@@ -70,6 +81,7 @@ export interface RenderedPageInfo {
 export interface SpoolerJobStatus {
   found: boolean;
   jobId?: number;
+  document?: string;
   status?: string;
   isDespooled?: boolean;
   hasError?: boolean;

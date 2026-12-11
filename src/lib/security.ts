@@ -477,40 +477,49 @@ export function validateUploadFile(params: {
 
 export function isOriginAllowed(originHeader: string | undefined, hostHeader: string | undefined, allowedOrigins: string[]): boolean {
   if (!originHeader) {
-    // Some direct same-origin requests or mobile agents omit Origin on simple requests
+    // Some direct same-origin requests or native agents omit Origin on simple requests
     return true;
   }
 
   try {
     const originUrl = new URL(originHeader);
     const originNormalized = `${originUrl.protocol}//${originUrl.host}`;
+    const isProd = typeof process !== 'undefined' && process.env?.NODE_ENV === 'production';
 
     if (hostHeader && (originUrl.host === hostHeader || originUrl.host === hostHeader.split(':')[0])) {
       return true;
     }
 
-    // Allow official production domain easytoprint.app, transition legacy domain, and preview subdomains
+    // Official production EasyToPrint origins (HTTPS only in production)
+    const isOfficialProdOrigin =
+      originUrl.protocol === 'https:' &&
+      (originUrl.hostname === 'easytoprint.app' ||
+        originUrl.hostname === 'www.easytoprint.app' ||
+        originUrl.hostname === 'api.easytoprint.app' ||
+        originUrl.hostname === 'easytoprint.devpixel.space' ||
+        originUrl.hostname === 'www.easytoprint.devpixel.space');
+
+    if (isOfficialProdOrigin) {
+      return true;
+    }
+
+    // Local development & AI Studio preview origins allowed outside strict production unless explicitly listed
     if (
-      originUrl.hostname === 'easytoprint.app' ||
-      originUrl.hostname === 'www.easytoprint.app' ||
-      originUrl.hostname.endsWith('.easytoprint.app') ||
-      originUrl.hostname === 'easytoprint.devpixel.space' ||
-      originUrl.hostname === 'www.easytoprint.devpixel.space' ||
-      originUrl.hostname === 'printflow.devpixel.space' ||
-      originUrl.hostname.endsWith('.run.app') ||
-      originUrl.hostname.endsWith('.aistudio.google') ||
-      originUrl.hostname.endsWith('.googleusercontent.com') ||
-      originUrl.hostname === 'localhost' ||
-      originUrl.hostname === '127.0.0.1'
+      !isProd &&
+      (originUrl.hostname === 'localhost' ||
+        originUrl.hostname === '127.0.0.1' ||
+        originUrl.hostname.endsWith('.run.app') ||
+        originUrl.hostname.endsWith('.aistudio.google') ||
+        originUrl.hostname.endsWith('.googleusercontent.com'))
     ) {
       return true;
     }
 
     return allowedOrigins.some((trusted) => {
-      if (trusted === '*') return false; // Never wildcard with credentials
+      if (!trusted || trusted === '*') return false; // Never wildcard with credentials
       if (trusted.startsWith('*.')) {
         const domain = trusted.slice(2);
-        return originUrl.hostname.endsWith(domain);
+        return originUrl.hostname.endsWith(domain) && (!isProd || originUrl.protocol === 'https:');
       }
       return originNormalized === trusted || originUrl.hostname === trusted;
     });
@@ -742,6 +751,7 @@ export interface JwtPayload {
   iat: number;
   exp: number;
   isMfaVerified?: boolean;
+  authScope?: 'FULL' | 'MFA_ENROLL_ONLY' | 'MFA_STEP_UP';
 }
 
 export interface RefreshTokenRecord {
@@ -781,10 +791,21 @@ export function createJwtAccessToken(params: {
   email?: string;
   fullName?: string;
   isMfaVerified?: boolean;
+  authScope?: 'FULL' | 'MFA_ENROLL_ONLY' | 'MFA_STEP_UP';
   expiresInSec?: number;
   secret: string;
 }): string {
-  const { userId, role, shopId, email, fullName, isMfaVerified = false, expiresInSec = 86400, secret } = params;
+  const {
+    userId,
+    role,
+    shopId,
+    email,
+    fullName,
+    isMfaVerified = false,
+    authScope = 'FULL',
+    expiresInSec = 86400,
+    secret
+  } = params;
   const now = Math.floor(Date.now() / 1000);
 
   const header: JwtHeader = { alg: 'HS256', typ: 'JWT' };
@@ -795,6 +816,7 @@ export function createJwtAccessToken(params: {
     email,
     fullName,
     isMfaVerified,
+    authScope,
     jti: `tok_${crypto.randomBytes(12).toString('hex')}`,
     iss: 'printflow-auth',
     aud: 'printflow-api',
@@ -1249,6 +1271,8 @@ export interface ServerSession {
   role: 'CUSTOMER' | 'SHOP_OWNER' | 'ADMIN';
   shopId?: string;
   fullName: string;
+  isMfaVerified?: boolean;
+  authScope?: 'FULL' | 'MFA_ENROLL_ONLY' | 'MFA_STEP_UP';
   createdAt: number;
   expiresAt: number;
   lastActiveAt: number;
@@ -1260,15 +1284,117 @@ export interface CookieOptions {
   sameSite: 'strict' | 'lax' | 'none';
   path: string;
   maxAge: number;
+  domain?: string;
 }
 
-let cachedSessionSigningSecret = (typeof process !== 'undefined' && process.env?.SESSION_SIGNING_SECRET) || '';
+const MIN_SIGNING_SECRET_LEN = 32;
+let devEphemeralSecretPool: {
+  session: string;
+  jwt: string;
+  csrf: string;
+  storage: string;
+} | null = null;
 
-function getSessionSigningSecret(): string {
-  if (!cachedSessionSigningSecret) {
-    cachedSessionSigningSecret = crypto.randomBytes(32).toString('hex');
+function deriveSubSecret(masterSecret: string, purpose: string): string {
+  return crypto.createHmac('sha256', masterSecret).update(`easytoprint:${purpose}:v1`).digest('hex');
+}
+
+function getDevEphemeralSecrets() {
+  if (!devEphemeralSecretPool) {
+    devEphemeralSecretPool = {
+      session: crypto.randomBytes(32).toString('hex'),
+      jwt: crypto.randomBytes(32).toString('hex'),
+      csrf: crypto.randomBytes(32).toString('hex'),
+      storage: crypto.randomBytes(32).toString('hex')
+    };
   }
-  return cachedSessionSigningSecret;
+  return devEphemeralSecretPool;
+}
+
+export interface ResolvedSigningSecrets {
+  sessionSecret: string;
+  jwtSecret: string;
+  csrfSecret: string;
+  storageSignSecret: string;
+}
+
+/**
+ * Resolves persistent signing secrets from environment variables.
+ * In NODE_ENV === 'production', refuses to generate random ephemeral secrets so
+ * server restarts never invalidate active sessions, CSRF tokens, or signed URLs.
+ */
+export function resolvePersistentSigningSecrets(): ResolvedSigningSecrets {
+  const env = typeof process !== 'undefined' ? process.env : {};
+  const isProd = env.NODE_ENV === 'production';
+
+  const rawSession = (env.SESSION_SIGNING_SECRET || env.SESSION_SECRET || '').trim();
+  const rawJwt = (env.JWT_SECRET || '').trim();
+  const rawCsrf = (env.CSRF_SECRET || '').trim();
+  const rawStorage = (env.STORAGE_SIGN_SECRET || '').trim();
+
+  if (isProd) {
+    const missing: string[] = [];
+    if (!rawSession || rawSession.length < MIN_SIGNING_SECRET_LEN) missing.push('SESSION_SIGNING_SECRET');
+    if (!rawJwt || rawJwt.length < MIN_SIGNING_SECRET_LEN) missing.push('JWT_SECRET');
+    if (!rawCsrf || rawCsrf.length < MIN_SIGNING_SECRET_LEN) missing.push('CSRF_SECRET');
+    if (!rawStorage || rawStorage.length < MIN_SIGNING_SECRET_LEN) missing.push('STORAGE_SIGN_SECRET');
+
+    if (missing.length > 0) {
+      throw new Error(
+        `FATAL: Missing or weak (<32 chars) persistent signing secrets in production: ${missing.join(', ')}. Configure these in your deployment environment so sessions survive restarts.`
+      );
+    }
+
+    return {
+      sessionSecret: rawSession,
+      jwtSecret: rawJwt,
+      csrfSecret: rawCsrf,
+      storageSignSecret: rawStorage
+    };
+  }
+
+  const devSecrets = getDevEphemeralSecrets();
+  const fallbackBase = rawSession || rawJwt || devSecrets.session;
+  return {
+    sessionSecret: rawSession || fallbackBase,
+    jwtSecret: rawJwt || (rawSession ? deriveSubSecret(rawSession, 'jwt') : devSecrets.jwt),
+    csrfSecret: rawCsrf || (rawSession ? deriveSubSecret(rawSession, 'csrf') : devSecrets.csrf),
+    storageSignSecret: rawStorage || (rawSession ? deriveSubSecret(rawSession, 'storage') : devSecrets.storage)
+  };
+}
+
+export function assertProductionSigningSecretsConfigured(): void {
+  if (typeof process !== 'undefined' && process.env?.NODE_ENV === 'production') {
+    resolvePersistentSigningSecrets();
+  }
+}
+
+export function getSessionSigningSecret(): string {
+  return resolvePersistentSigningSecrets().sessionSecret;
+}
+
+export function getSessionCookieOptions(ttlMs = 86400000): CookieOptions {
+  const isProd = typeof process !== 'undefined' && process.env?.NODE_ENV === 'production';
+  const configuredSameSite = (process.env.COOKIE_SAMESITE || '').trim().toLowerCase();
+  const sameSite: 'strict' | 'lax' | 'none' =
+    configuredSameSite === 'strict' || configuredSameSite === 'lax' || configuredSameSite === 'none'
+      ? configuredSameSite
+      : isProd
+        ? 'none' // Supports cross-origin https://easytoprint.app -> https://api.easytoprint.app with Secure=true
+        : 'lax';
+
+  const cookieDomain = (process.env.COOKIE_DOMAIN || '').trim() || undefined;
+  const opts: CookieOptions = {
+    httpOnly: true, // Prevents JavaScript/XSS access entirely
+    secure: isProd || sameSite === 'none',
+    sameSite,
+    path: '/',
+    maxAge: ttlMs
+  };
+  if (cookieDomain) {
+    opts.domain = cookieDomain;
+  }
+  return opts;
 }
 
 export const activeServerSessions = new Map<string, ServerSession>();
@@ -1282,6 +1408,8 @@ export function createSecureSession(user: {
   role: 'CUSTOMER' | 'SHOP_OWNER' | 'ADMIN';
   shopId?: string;
   fullName: string;
+  isMfaVerified?: boolean;
+  authScope?: 'FULL' | 'MFA_ENROLL_ONLY' | 'MFA_STEP_UP';
 }, ttlMs = 86400000): { signedCookie: string; session: ServerSession; cookieOptions: CookieOptions } {
   const sessionId = `sess_${crypto.randomBytes(16).toString('hex')}`;
   const now = Date.now();
@@ -1292,6 +1420,8 @@ export function createSecureSession(user: {
     role: user.role,
     shopId: user.shopId,
     fullName: user.fullName,
+    isMfaVerified: Boolean(user.isMfaVerified),
+    authScope: user.authScope || 'FULL',
     createdAt: now,
     expiresAt: now + ttlMs,
     lastActiveAt: now
@@ -1299,20 +1429,12 @@ export function createSecureSession(user: {
 
   activeServerSessions.set(sessionId, session);
 
-  // Encode session payload as base64url so session survives process restarts/scales in production
+  // Encode session payload as base64url so session survives process restarts/scales with persistent secret
   const payloadStr = JSON.stringify(session);
   const payloadBase64 = Buffer.from(payloadStr).toString('base64url');
   const signature = crypto.createHmac('sha256', getSessionSigningSecret()).update(payloadBase64).digest('hex');
   const signedCookie = `${payloadBase64}.${signature}`;
-
-  const isProd = process.env.NODE_ENV === 'production';
-  const cookieOptions: CookieOptions = {
-    httpOnly: true, // Prevents JavaScript/XSS access entirely
-    secure: isProd,
-    sameSite: (process.env.COOKIE_SAMESITE as any) || 'lax',
-    path: '/',
-    maxAge: ttlMs
-  };
+  const cookieOptions = getSessionCookieOptions(ttlMs);
 
   return { signedCookie, session, cookieOptions };
 }

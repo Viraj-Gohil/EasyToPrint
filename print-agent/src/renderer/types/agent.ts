@@ -282,6 +282,34 @@ export interface ConnectivitySnapshot {
   runtimeDisconnected: boolean;
 }
 
+export type UpdaterStatus =
+  | 'IDLE'
+  | 'CHECKING'
+  | 'UP_TO_DATE'
+  | 'UPDATE_AVAILABLE'
+  | 'DOWNLOADING'
+  | 'VERIFYING'
+  | 'READY_TO_INSTALL'
+  | 'DEFERRED_PRINTING'
+  | 'INSTALLING'
+  | 'ERROR';
+
+export interface UpdaterStateSnapshot {
+  status: UpdaterStatus;
+  currentVersion: string;
+  latestVersion: string | null;
+  channel: 'stable' | 'beta';
+  lastCheckedAt: string | null;
+  downloadProgress: number;
+  downloadedFilePath: string | null;
+  releaseNotes: string[];
+  errorMessage: string | null;
+  deferredReason: string | null;
+  verifiedSha512: boolean;
+  verifiedSignature: boolean;
+  feedUrl: string;
+}
+
 export interface ElectronAgentAPI {
   // Startup & Network Connectivity
   getConnectivityState: () => Promise<ConnectivitySnapshot>;
@@ -337,6 +365,13 @@ export interface ElectronAgentAPI {
   exportLogs: () => Promise<{ success: boolean; filePath?: string }>;
   getSystemHealth: () => Promise<any>;
   runStorageCleanup: () => Promise<{ success: boolean; freedMb: number; message: string }>;
+
+  // P1-13: Real Signed Auto-Updater
+  getUpdaterState?: () => Promise<UpdaterStateSnapshot>;
+  checkForUpdates?: () => Promise<UpdaterStateSnapshot>;
+  downloadUpdate?: () => Promise<UpdaterStateSnapshot>;
+  installUpdate?: () => Promise<UpdaterStateSnapshot>;
+  onUpdaterChanged?: (callback: (snapshot: UpdaterStateSnapshot) => void) => () => void;
   
   // Window & System
   minimizeToTray: () => void;

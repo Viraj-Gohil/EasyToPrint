@@ -64,47 +64,175 @@ export function isValidDatabaseUrl(rawUrl?: string): boolean {
 
 dotenv.config({ override: true });
 
-const DEFAULT_SUPABASE_DATABASE_URL = 'postgresql://postgres.rikchucpmlhvkfkmtojl:diWAZPkB69oP7tm2@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres';
-const rawDatabaseUrl = (process.env.DATABASE_URL || DEFAULT_SUPABASE_DATABASE_URL).trim();
-const DATABASE_URL = isValidDatabaseUrl(rawDatabaseUrl) ? rawDatabaseUrl.replace(/^['"]|['"]$/g, '').trim() : DEFAULT_SUPABASE_DATABASE_URL;
+// Never hardcode database credentials. Always read DATABASE_URL strictly from environment.
+function resolveConfiguredDatabaseUrl(): string | null {
+  const raw = (process.env.DATABASE_URL || '').trim().replace(/^['"]|['"]$/g, '').trim();
+  if (!raw || !isValidDatabaseUrl(raw)) {
+    return null;
+  }
+  return raw;
+}
+
+export function sanitizeDbErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Unknown database error');
+  return raw.replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, 'postgresql://[REDACTED]');
+}
 
 let _sharedPool: Pool | null = null;
 let _overridePoolConfigured: boolean | null = null;
+let _loggedInsecureSslWarning = false;
+
+export interface EasyToPrintPgPoolConfig {
+  connectionString: string;
+  max: number;
+  idleTimeoutMillis: number;
+  connectionTimeoutMillis: number;
+  statement_timeout: number;
+  query_timeout: number;
+  keepAlive: boolean;
+  ssl: false | { rejectUnauthorized: boolean; ca?: string };
+  lookup: (hostname: string, options: any, callback: any) => void;
+}
+
+function decodeCaCertificate(rawCert?: string): string | undefined {
+  const trimmed = (rawCert || '').trim();
+  if (!trimmed) return undefined;
+  if (trimmed.includes('-----BEGIN CERTIFICATE-----')) {
+    return trimmed.replace(/\\n/g, '\n');
+  }
+  try {
+    const decoded = Buffer.from(trimmed, 'base64').toString('utf8');
+    if (decoded.includes('-----BEGIN CERTIFICATE-----')) {
+      return decoded;
+    }
+  } catch {}
+  return trimmed;
+}
 
 /**
- * Returns true when the shared Neon pool is available.
- * Self-healing: lazily initializes pool if DATABASE_URL is configured (or fallback Supabase pooler).
+ * Builds a hardened, single-process PostgreSQL pool configuration:
+ * - Enforces TLS certificate verification (`rejectUnauthorized: true`) for all non-localhost hosts.
+ * - Supports custom CA bundle via DATABASE_CA_CERT or PG_CA_CERT.
+ * - Configures conservative pool size (default max: 10) and statement/query timeouts (15s) to prevent hung queries.
+ */
+export function buildPgPoolConfig(
+  connectionString: string,
+  env: NodeJS.ProcessEnv = process.env
+): EasyToPrintPgPoolConfig {
+  let isLocalhost = false;
+  let explicitSslMode = '';
+  try {
+    const parsed = new URL(connectionString);
+    const host = parsed.hostname.toLowerCase();
+    isLocalhost = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    explicitSslMode = (parsed.searchParams.get('sslmode') || '').toLowerCase();
+  } catch {
+    isLocalhost = connectionString.includes('localhost') || connectionString.includes('127.0.0.1');
+  }
+
+  const parsedMax = Number(env.DB_POOL_MAX);
+  const max = Number.isFinite(parsedMax) && parsedMax > 0
+    ? Math.min(20, Math.max(2, Math.floor(parsedMax)))
+    : 10;
+
+  const parsedIdle = Number(env.DB_IDLE_TIMEOUT_MS);
+  const idleTimeoutMillis = Number.isFinite(parsedIdle) && parsedIdle >= 5_000
+    ? Math.floor(parsedIdle)
+    : 30_000;
+
+  const parsedConnTimeout = Number(env.DB_CONNECTION_TIMEOUT_MS);
+  const connectionTimeoutMillis = Number.isFinite(parsedConnTimeout) && parsedConnTimeout >= 2_000
+    ? Math.floor(parsedConnTimeout)
+    : 8_000;
+
+  const parsedStatementTimeout = Number(env.DB_STATEMENT_TIMEOUT_MS);
+  const statement_timeout = Number.isFinite(parsedStatementTimeout) && parsedStatementTimeout >= 2_000
+    ? Math.floor(parsedStatementTimeout)
+    : 15_000;
+
+  const parsedQueryTimeout = Number(env.DB_QUERY_TIMEOUT_MS);
+  const query_timeout = Number.isFinite(parsedQueryTimeout) && parsedQueryTimeout >= 2_000
+    ? Math.floor(parsedQueryTimeout)
+    : 15_000;
+
+  let ssl: false | { rejectUnauthorized: boolean; ca?: string };
+  if (isLocalhost && !['require', 'verify-ca', 'verify-full'].includes(explicitSslMode)) {
+    ssl = false;
+  } else {
+    const allowSelfSigned = String(env.DB_SSL_ALLOW_SELF_SIGNED || '').toLowerCase() === 'true';
+    const ca = decodeCaCertificate(env.DATABASE_CA_CERT || env.PG_CA_CERT);
+    if (allowSelfSigned) {
+      if (!_loggedInsecureSslWarning) {
+        _loggedInsecureSslWarning = true;
+        console.warn('[PostgreSQL] WARNING: DB_SSL_ALLOW_SELF_SIGNED=true disables TLS certificate verification. Set DATABASE_CA_CERT instead.');
+      }
+      ssl = ca ? { rejectUnauthorized: false, ca } : { rejectUnauthorized: false };
+    } else {
+      ssl = ca ? { rejectUnauthorized: true, ca } : { rejectUnauthorized: true };
+    }
+  }
+
+  return {
+    connectionString,
+    max,
+    idleTimeoutMillis,
+    connectionTimeoutMillis,
+    statement_timeout,
+    query_timeout,
+    keepAlive: true,
+    ssl,
+    lookup: (hostname: string, options: any, callback: any) => {
+      dns.lookup(hostname, { ...options, family: 4 }, callback);
+    }
+  };
+}
+
+/**
+ * Returns the single shared PostgreSQL Pool for the entire Node.js server process,
+ * initializing it lazily when DATABASE_URL is configured.
+ */
+export function getOrCreateSharedPool(): Pool | null {
+  if (_overridePoolConfigured === false) return null;
+  if (_sharedPool) return _sharedPool;
+  const activeUrl = resolveConfiguredDatabaseUrl();
+  if (!activeUrl) {
+    return null;
+  }
+  try {
+    const config = buildPgPoolConfig(activeUrl);
+    _sharedPool = new Pool(config as any);
+    _sharedPool.on('error', (err) => {
+      console.warn('[repositoryFactory] Idle PostgreSQL client warning (handled):', sanitizeDbErrorMessage(err));
+    });
+  } catch (err) {
+    console.warn('[repositoryFactory] Failed to initialize shared PostgreSQL pool:', sanitizeDbErrorMessage(err));
+  }
+  return _sharedPool;
+}
+
+export function getSharedPoolStats(): { totalCount: number; idleCount: number; waitingCount: number } | null {
+  if (!_sharedPool) return null;
+  return {
+    totalCount: _sharedPool.totalCount,
+    idleCount: _sharedPool.idleCount,
+    waitingCount: _sharedPool.waitingCount
+  };
+}
+
+/**
+ * Returns true when DATABASE_URL is validly configured and the shared PostgreSQL pool is available.
+ * Never falls back to hardcoded credentials.
  */
 export const isSharedPoolConfigured = (): boolean => {
   if (_overridePoolConfigured !== null) return _overridePoolConfigured;
-  if (process.env.DATABASE_URL !== undefined && process.env.DATABASE_URL.trim() === '') {
-    return false;
-  }
-  if (!_sharedPool) {
-    try {
-      const envUrl = (process.env.DATABASE_URL || '').trim().replace(/^['"]|['"]$/g, '');
-      const activeUrl = isValidDatabaseUrl(envUrl) ? envUrl : DATABASE_URL;
-      if (activeUrl) {
-        _sharedPool = new Pool({
-          connectionString: activeUrl,
-          max: 5,
-          idleTimeoutMillis: 30_000,
-          connectionTimeoutMillis: 10_000,
-          ssl: activeUrl.includes('localhost') ? false : { rejectUnauthorized: false },
-          lookup: (hostname: string, options: any, callback: any) => {
-            dns.lookup(hostname, { ...options, family: 4 }, callback);
-          }
-        } as any);
-        _sharedPool.on('error', (err) => {
-          console.warn('[repositoryFactory] Idle PostgreSQL client warning (handled):', err?.message || err);
-        });
-      }
-    } catch (err) {
-      console.warn('[repositoryFactory] Failed to lazy-initialize shared PostgreSQL pool:', err);
-    }
-  }
-  return _sharedPool !== null;
+  return getOrCreateSharedPool() !== null;
 };
+
+export function assertProductionSharedPoolConfigured(): void {
+  if (process.env.NODE_ENV === 'production' && !resolveConfiguredDatabaseUrl()) {
+    throw new Error('FATAL: DATABASE_URL environment variable is required in production and must be a valid PostgreSQL connection URI.');
+  }
+}
 
 export function setPoolConfiguredForTest(val: boolean | null): void {
   _overridePoolConfigured = val;
@@ -114,10 +242,14 @@ export function setPoolConfiguredForTest(val: boolean | null): void {
  * Returns the shared pool, or throws a descriptive error for fail-closed behavior.
  */
 export function requireSharedPool(): Pool {
-  if (!isSharedPoolConfigured() || !_sharedPool) {
-    throw new Error('DATABASE_URL is required. Configure Neon PostgreSQL and restart the server.');
+  if (!isSharedPoolConfigured()) {
+    throw new Error('DATABASE_URL is required. Configure PostgreSQL via environment variables and restart the server.');
   }
-  return _sharedPool;
+  const pool = getOrCreateSharedPool();
+  if (!pool) {
+    throw new Error('DATABASE_URL is required. Configure PostgreSQL via environment variables and restart the server.');
+  }
+  return pool;
 }
 
 /**

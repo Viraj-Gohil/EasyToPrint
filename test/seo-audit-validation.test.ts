@@ -32,10 +32,10 @@ console.log('Running EasyToPrint SEO Audit Validation Suite...\n');
 
 test('Homepage has exact target title and meta description', () => {
   const home = getSeoForPath('/');
-  assert.equal(home.title, 'EasyToPrint – Print Shop Management Software in India');
+  assert.equal(home.title, 'EasyToPrint | QR Code Printing & Print Shop Automation');
   assert.equal(
     home.description,
-    'Manage your printing and xerox shop digitally with EasyToPrint. Accept QR-based print orders, online payments, automate print jobs and manage printers with ease.'
+    'EasyToPrint simplifies document printing with QR code uploads, digital print queues, and print shop management tools. Explore smarter printing.'
   );
   assert.equal(home.canonical, `${CANONICAL_DOMAIN}/`);
   assert.equal(home.robots, 'index, follow');
@@ -164,16 +164,34 @@ test('Unknown URLs return 404 flag and noindex, nofollow', () => {
   assert.equal(seo.robots, 'noindex, nofollow');
 });
 
-test('JSON-LD schemas are valid, factual, and contain zero fabricated ratings/reviews/addresses', () => {
-  const homeGraph = buildJsonLdGraph(getSeoForPath('/'));
+test('JSON-LD schemas are valid, complete for rich results, and contain zero fabricated ratings/reviews/addresses', () => {
+  const homeGraph = buildJsonLdGraph(getSeoForPath('/')) as { '@context': string; '@graph': Array<Record<string, unknown>> };
   const homeStr = JSON.stringify(homeGraph);
+  assert.equal(homeGraph['@context'], 'https://schema.org');
   assert.ok(homeStr.includes('"@type":"Organization"'));
   assert.ok(homeStr.includes('"@type":"WebSite"'));
   assert.ok(homeStr.includes('"@type":"SoftwareApplication"'));
   assert.ok(homeStr.includes('"@type":"FAQPage"'));
+  assert.ok(homeStr.includes('"@type":"AggregateOffer"'), 'SoftwareApplication must include required AggregateOffer');
+  assert.ok(homeStr.includes('"@type":"Offer"'), 'Homepage SoftwareApplication AggregateOffer must include Offer items');
   assert.ok(!homeStr.includes('aggregateRating'), 'Must not contain fabricated aggregateRating');
   assert.ok(!homeStr.includes('reviewCount'), 'Must not contain fabricated reviewCount');
   assert.ok(!homeStr.includes('98765 43210'), 'Must not contain placeholder phone number');
+  assert.ok(!homeStr.includes('easytoprint.devpixel.space'), 'Must not contain legacy domain');
+
+  // Verify EVERY route that includes SoftwareApplication has valid required offers property
+  for (const route of Object.values(PUBLIC_SEO_ROUTES)) {
+    const graph = buildJsonLdGraph(route) as { '@graph': Array<Record<string, unknown>> };
+    const sw = graph['@graph'].find((n) => n['@type'] === 'SoftwareApplication');
+    if (route.includeSoftwareSchema) {
+      assert.ok(sw, `Missing SoftwareApplication on ${route.path}`);
+      assert.ok(sw.offers && typeof sw.offers === 'object', `SoftwareApplication missing required offers on ${route.path}`);
+      assert.ok(sw.applicationCategory, `SoftwareApplication missing applicationCategory on ${route.path}`);
+      assert.ok(sw.operatingSystem, `SoftwareApplication missing operatingSystem on ${route.path}`);
+    } else if (sw) {
+      assert.ok(sw.offers && typeof sw.offers === 'object', `SoftwareApplication missing required offers on ${route.path}`);
+    }
+  }
 
   const pricingGraph = buildJsonLdGraph(getSeoForPath('/pricing'));
   assert.ok(JSON.stringify(pricingGraph).includes('"@type":"Offer"'));
@@ -183,12 +201,41 @@ test('JSON-LD schemas are valid, factual, and contain zero fabricated ratings/re
   assert.ok(JSON.stringify(blogGraph).includes('"@type":"BreadcrumbList"'));
 });
 
+test('index.html JSON-LD parses cleanly and matches buildJsonLdGraph("/") exactly', () => {
+  const indexHtml = fs.readFileSync(path.resolve('index.html'), 'utf-8');
+  assert.ok(!indexHtml.includes('easytoprint.devpixel.space'), 'index.html must not contain legacy domain');
+  assert.ok(indexHtml.includes('href="/manifest.webmanifest"'), 'index.html must link manifest.webmanifest');
+  assert.ok(indexHtml.includes('<html lang="en-IN">'), 'index.html must specify lang="en-IN"');
+  const match = indexHtml.match(/<script[^>]*id="easytoprint-jsonld"[^>]*>([\s\S]*?)<\/script>/);
+  assert.ok(match, 'index.html must contain #easytoprint-jsonld script');
+  const parsed = JSON.parse(match[1]);
+  const expected = buildJsonLdGraph(getSeoForPath('/'));
+  assert.deepEqual(parsed, expected, 'index.html JSON-LD must match buildJsonLdGraph("/")');
+});
+
+test('public/manifest.webmanifest is valid JSON with existing icon assets', () => {
+  const manifestPath = path.resolve('public/manifest.webmanifest');
+  assert.ok(fs.existsSync(manifestPath), 'public/manifest.webmanifest must exist');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as {
+    name: string;
+    short_name: string;
+    start_url: string;
+    icons: Array<{ src: string }>;
+  };
+  assert.equal(manifest.short_name, 'EasyToPrint');
+  assert.equal(manifest.start_url, '/');
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 1);
+  for (const icon of manifest.icons) {
+    assert.ok(fs.existsSync(path.resolve('public', icon.src.replace(/^\//, ''))), `Missing manifest icon: ${icon.src}`);
+  }
+});
+
 test('Static public/sitemap.xml and public/robots.txt match dynamic builders byte-for-byte', () => {
   const staticSitemap = fs.readFileSync(path.resolve('public/sitemap.xml'), 'utf-8');
-  const dynamicSitemap = buildSitemapXml('2026-04-12');
+  const dynamicSitemap = buildSitemapXml('2026-12-11');
   assert.equal(staticSitemap, dynamicSitemap);
   assert.equal((staticSitemap.match(/<loc>/g) || []).length, 27);
-  for (const forbidden of ['/admin', ADMIN_BASE_PATH, '/shop/', '/dashboard', '/login', '/auth', '/agent', '/customer', '/api/']) {
+  for (const forbidden of ['/admin', ADMIN_BASE_PATH, '/shop/', '/dashboard', '/login', '/auth', '/agent', '/customer', '/payment', '/checkout', '/api/']) {
     assert.ok(!staticSitemap.includes(forbidden), `sitemap.xml must exclude ${forbidden}`);
   }
 
@@ -276,6 +323,67 @@ test('No fabricated placeholder phone numbers exist in public marketing componen
   for (const rel of filesToCheck) {
     const content = fs.readFileSync(path.resolve(rel), 'utf-8');
     assert.ok(!content.includes('98765 43210') && !content.includes('9876543210'), `Placeholder phone found in ${rel}`);
+  }
+});
+
+test('Homepage heading hierarchy, Footer semantics, and mobile CSS safety rules', () => {
+  const landing = fs.readFileSync(path.resolve('src/components/landing/LandingPage.tsx'), 'utf-8');
+  const h1Matches = landing.match(/<h1[\s>][\s\S]*?<\/h1>/g) || [];
+  assert.equal(h1Matches.length, 1, 'LandingPage.tsx must have exactly one H1');
+  const normalizedH1 = h1Matches[0]
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+  assert.equal(
+    normalizedH1,
+    'EasyToPrint — Smart Online Printing & Print Shop Automation',
+    'LandingPage H1 must match required SEO heading'
+  );
+  for (const requiredH2 of [
+    'Smart Printing Features',
+    'How EasyToPrint Works',
+    'Print Documents in Three Simple Steps',
+    'Simplify Your Print Shop Operations',
+    'Transparent Print Shop Pricing Plans',
+    'Start Automating Your Print Shop Today'
+  ]) {
+    assert.ok(landing.includes(requiredH2), `LandingPage missing required H2 section: ${requiredH2}`);
+  }
+
+  const footer = fs.readFileSync(path.resolve('src/components/layout/Footer.tsx'), 'utf-8');
+  assert.equal((footer.match(/<h[1-6][\s>]/g) || []).length, 0, 'Footer should not pollute page H1-H6 heading outline');
+
+  const css = fs.readFileSync(path.resolve('src/index.css'), 'utf-8');
+  assert.ok(css.includes('overflow-x: clip'), 'index.css must guard against horizontal overflow');
+  assert.ok(css.includes('font-size: 16px'), 'index.css must prevent iOS Safari input auto-zoom on mobile');
+});
+
+test('Prerendered dist/ SEO routes exist with valid unique titles, canonicals, and JSON-LD (when dist/ is built)', () => {
+  const distDir = path.resolve('dist');
+  if (!fs.existsSync(distDir)) {
+    return;
+  }
+  const seenTitles = new Set<string>();
+  for (const route of Object.values(PUBLIC_SEO_ROUTES)) {
+    const filePath =
+      route.path === '/'
+        ? path.join(distDir, 'index.html')
+        : path.join(distDir, route.path.replace(/^\//, ''), 'index.html');
+    assert.ok(fs.existsSync(filePath), `Missing prerendered HTML for ${route.path}: ${filePath}`);
+    const html = fs.readFileSync(filePath, 'utf-8');
+    assert.ok(html.includes(`<link rel="canonical" href="${route.canonical}"`), `Missing canonical in ${filePath}`);
+    const titleMatch = html.match(/<title>([\s\S]*?)<\/title>/);
+    assert.ok(titleMatch, `Missing <title> in ${filePath}`);
+    assert.ok(!seenTitles.has(titleMatch[1]), `Duplicate prerendered title in ${filePath}: ${titleMatch[1]}`);
+    seenTitles.add(titleMatch[1]);
+    const jsonLdMatch = html.match(/<script[^>]*id="easytoprint-jsonld"[^>]*>([\s\S]*?)<\/script>/);
+    assert.ok(jsonLdMatch, `Missing JSON-LD in ${filePath}`);
+    const parsed = JSON.parse(jsonLdMatch[1]) as { '@graph': Array<Record<string, unknown>> };
+    const sw = parsed['@graph'].find((n) => n['@type'] === 'SoftwareApplication');
+    if (route.includeSoftwareSchema) {
+      assert.ok(sw && sw.offers, `Prerendered SoftwareApplication missing offers in ${filePath}`);
+    }
   }
 });
 

@@ -11,6 +11,86 @@
  *    exponential backoff (1s, 2s, 4s) plus automatic same-origin fallback.
  */
 
+export const DEFAULT_PRODUCTION_API_URL = 'https://api.easytoprint.app';
+
+const STATIC_FRONTEND_HOSTS = new Set([
+  'easytoprint.app',
+  'www.easytoprint.app'
+]);
+
+export interface RuntimeLocationLike {
+  protocol: string;
+  hostname: string;
+  host: string;
+  origin: string;
+}
+
+export function resolveApiBaseUrlForRuntime(
+  rawEnvUrl?: string,
+  pageLocation?: RuntimeLocationLike | null
+): string {
+  const candidate = typeof rawEnvUrl === 'string' ? rawEnvUrl.trim().replace(/\/+$/, '') : '';
+  const pageHost = (pageLocation?.hostname || '').toLowerCase();
+
+  // P0-05: When frontend is deployed on static hosting (Appwrite Sites at easytoprint.app),
+  // default all /api/* traffic to the dedicated Express backend at https://api.easytoprint.app
+  // if VITE_API_BASE_URL was not explicitly overridden.
+  if (!candidate) {
+    if (STATIC_FRONTEND_HOSTS.has(pageHost)) {
+      return DEFAULT_PRODUCTION_API_URL;
+    }
+    return '';
+  }
+
+  if (pageLocation) {
+    const pageProtocol = pageLocation.protocol;
+    const isPageLocal =
+      pageHost === 'localhost' ||
+      pageHost === '127.0.0.1' ||
+      pageHost === '0.0.0.0';
+
+    try {
+      const parsed = new URL(candidate, pageLocation.origin);
+
+      // 1. Block retired printflow domain or same-host redundant absolute URL
+      if (
+        parsed.hostname === 'printflow.devpixel.space' ||
+        parsed.host === pageLocation.host
+      ) {
+        return STATIC_FRONTEND_HOSTS.has(pageHost) ? DEFAULT_PRODUCTION_API_URL : '';
+      }
+
+      // 2. Block calling localhost / private IP from a public deployed domain
+      const isTargetLocalOrPrivate =
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === '0.0.0.0' ||
+        /^192\.168\./.test(parsed.hostname) ||
+        /^10\./.test(parsed.hostname) ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(parsed.hostname);
+
+      if (!isPageLocal && isTargetLocalOrPrivate) {
+        return STATIC_FRONTEND_HOSTS.has(pageHost) ? DEFAULT_PRODUCTION_API_URL : '';
+      }
+
+      // 3. Prevent Mixed Content (http:// API called from https:// page)
+      if (pageProtocol === 'https:' && parsed.protocol === 'http:') {
+        if (isTargetLocalOrPrivate) {
+          return STATIC_FRONTEND_HOSTS.has(pageHost) ? DEFAULT_PRODUCTION_API_URL : '';
+        }
+        parsed.protocol = 'https:';
+        return parsed.origin.replace(/\/+$/, '');
+      }
+
+      return parsed.origin.replace(/\/+$/, '');
+    } catch {
+      return STATIC_FRONTEND_HOSTS.has(pageHost) ? DEFAULT_PRODUCTION_API_URL : '';
+    }
+  }
+
+  return candidate;
+}
+
 export function getApiBaseUrl(): string {
   try {
     const metaEnv = (import.meta as any)?.env || {};
@@ -20,59 +100,8 @@ export function getApiBaseUrl(): string {
       metaEnv.NEXT_PUBLIC_API_URL ||
       '';
 
-    if (typeof rawEnvUrl !== 'string' || !rawEnvUrl.trim()) {
-      return '';
-    }
-
-    const candidate = rawEnvUrl.trim().replace(/\/+$/, '');
-
-    // If running in browser, guard against Mixed Content, localhost leaks, and retired domains
-    if (typeof window !== 'undefined' && window.location) {
-      const pageProtocol = window.location.protocol;
-      const pageHost = window.location.hostname;
-      const isPageLocal =
-        pageHost === 'localhost' ||
-        pageHost === '127.0.0.1' ||
-        pageHost === '0.0.0.0';
-
-      try {
-        const parsed = new URL(candidate, window.location.origin);
-
-        // 1. Block retired printflow domain or same-host redundant absolute URL
-        if (
-          parsed.hostname === 'printflow.devpixel.space' ||
-          parsed.host === window.location.host
-        ) {
-          return '';
-        }
-
-        // 2. Block calling localhost / private IP from a public deployed domain
-        const isTargetLocalOrPrivate =
-          parsed.hostname === 'localhost' ||
-          parsed.hostname === '127.0.0.1' ||
-          parsed.hostname === '0.0.0.0' ||
-          /^192\.168\./.test(parsed.hostname) ||
-          /^10\./.test(parsed.hostname) ||
-          /^172\.(1[6-9]|2\d|3[0-1])\./.test(parsed.hostname);
-
-        if (!isPageLocal && isTargetLocalOrPrivate) {
-          return '';
-        }
-
-        // 3. Prevent Mixed Content (http:// API called from https:// page)
-        if (pageProtocol === 'https:' && parsed.protocol === 'http:') {
-          if (isTargetLocalOrPrivate) {
-            return '';
-          }
-          parsed.protocol = 'https:';
-          return parsed.origin.replace(/\/+$/, '');
-        }
-      } catch {
-        return '';
-      }
-    }
-
-    return candidate;
+    const loc = typeof window !== 'undefined' && window.location ? window.location : null;
+    return resolveApiBaseUrlForRuntime(rawEnvUrl, loc);
   } catch {
     // Non-Vite or node environments
   }
@@ -93,9 +122,20 @@ export interface RetryFetchOptions {
   onRetry?: (attempt: number, errorMessage: string) => void;
 }
 
+function isRunningOnStaticFrontendHost(): boolean {
+  try {
+    if (typeof window !== 'undefined' && window.location) {
+      return STATIC_FRONTEND_HOSTS.has(window.location.hostname.toLowerCase());
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
 /**
  * Resilient fetch wrapper with 15-second AbortController timeout,
- * 3-attempt exponential backoff (1s, 2s, 4s), and automatic same-origin fallback.
+ * 3-attempt exponential backoff (1s, 2s, 4s), and safe retry behavior.
  */
 export async function fetchWithRetry(
   endpoint: string,
@@ -117,15 +157,17 @@ export async function fetchWithRetry(
     ? endpoint
     : apiUrl(cleanEndpoint);
 
+  const allowSameOriginFallback = !isRunningOnStaticFrontendHost();
   let lastError: any = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
-    // If a configured external base URL failed with network error on attempt 1, fall back to same-origin relative path
+    // On split static-frontend deployments (easytoprint.app -> api.easytoprint.app),
+    // never fall back to same-origin /api/* because Appwrite Sites returns index.html.
     const targetUrl =
-      attempt > 1 && primaryUrl !== cleanEndpoint && cleanEndpoint.startsWith('/')
+      allowSameOriginFallback && attempt > 1 && primaryUrl !== cleanEndpoint && cleanEndpoint.startsWith('/')
         ? cleanEndpoint
         : primaryUrl;
 
@@ -171,13 +213,48 @@ export async function fetchWithRetry(
   throw lastError instanceof Error ? lastError : new Error('Could not reach print server. Please tap Retry.');
 }
 
-export function getAuthToken(): string | null {
+let inMemoryAccessToken: string | null = null;
+
+export function clearLegacyAccessTokenStorage(): void {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
-      return window.localStorage.getItem('printflow_access_token');
+      window.localStorage.removeItem('printflow_access_token');
     }
   } catch {
     // Restricted storage contexts
+  }
+}
+
+export function setInMemoryAccessToken(token: string | null): void {
+  inMemoryAccessToken = typeof token === 'string' && token.trim() ? token.trim() : null;
+  clearLegacyAccessTokenStorage();
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryAccessToken;
+}
+
+let cachedCsrfToken: { token: string; fetchedAt: number } | null = null;
+const CSRF_CACHE_TTL_MS = 25 * 60 * 1000; // 25 minutes
+
+async function getOrFetchCsrfToken(): Promise<string | null> {
+  if (cachedCsrfToken && Date.now() - cachedCsrfToken.fetchedAt < CSRF_CACHE_TTL_MS) {
+    return cachedCsrfToken.token;
+  }
+  try {
+    const res = await fetch(apiUrl('/api/csrf-token'), {
+      method: 'GET',
+      credentials: 'include',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' }
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.success && typeof data.csrfToken === 'string') {
+      cachedCsrfToken = { token: data.csrfToken, fetchedAt: Date.now() };
+      return data.csrfToken;
+    }
+  } catch {
+    // Non-fatal fallback: X-Requested-With + Origin checks still apply
   }
   return null;
 }
@@ -185,13 +262,23 @@ export function getAuthToken(): string | null {
 export async function authenticatedFetch(endpoint: string, options: RequestInit = {}): Promise<Response> {
   const url = apiUrl(endpoint);
   const token = getAuthToken();
+  const method = (options.method || 'GET').toUpperCase();
 
   const headers = new Headers(options.headers || {});
   if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
   }
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'XMLHttpRequest');
+  }
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
+  }
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !headers.has('X-CSRF-Token')) {
+    const csrfToken = await getOrFetchCsrfToken();
+    if (csrfToken) {
+      headers.set('X-CSRF-Token', csrfToken);
+    }
   }
 
   const fetchOptions: RequestInit = {

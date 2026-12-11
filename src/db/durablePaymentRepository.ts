@@ -488,6 +488,87 @@ export class DurablePaymentRepository {
   }
 
   /**
+   * Checks whether any PAID payment order already exists for the given checkoutSessionId & shopId.
+   * Prevents duplicate Razorpay order creation and double charging.
+   */
+  async getPaidOrderByCheckoutSession(
+    checkoutSessionId: string,
+    shopId: string
+  ): Promise<PaymentOrderRecord | null> {
+    if (!checkoutSessionId || !shopId) return null;
+    const client = await this.database.connect();
+    try {
+      const result = await client.query<{
+        id: string;
+        job_id: string | null;
+        shop_id: string;
+        purpose: PaymentOrderPurpose;
+        provider: 'RAZORPAY';
+        provider_order_id: string;
+        provider_account_ref: string;
+        currency: string;
+        amount_minor: string;
+        status: PaymentOrderStatus;
+        idempotency_key: string;
+        reconciliation_needed: boolean;
+        reconciliation_attempts: number;
+        last_reconciled_at: Date | null;
+        checkout_session_id?: string | null;
+        staged_job_id?: string | null;
+        metadata: Record<string, unknown>;
+        created_at: Date;
+        updated_at: Date;
+      }>(
+        `SELECT id::text, job_id::text, shop_id::text, purpose, provider,
+                provider_order_id, provider_account_ref, currency, amount_minor,
+                status, idempotency_key::text,
+                COALESCE(reconciliation_needed, false) AS reconciliation_needed,
+                COALESCE(reconciliation_attempts, 0) AS reconciliation_attempts,
+                last_reconciled_at,
+                checkout_session_id,
+                staged_job_id,
+                COALESCE(metadata, '{}'::jsonb) AS metadata,
+                created_at, updated_at
+         FROM public.payment_orders
+         WHERE checkout_session_id = $1
+           AND shop_id::text = $2
+           AND status = 'PAID'
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [checkoutSessionId, shopId]
+      );
+
+      if (result.rowCount === 0) return null;
+      const row = result.rows[0];
+      return {
+        id: row.id,
+        jobId: row.job_id,
+        shopId: row.shop_id,
+        purpose: row.purpose,
+        provider: row.provider,
+        providerOrderId: row.provider_order_id,
+        providerAccountRef: row.provider_account_ref,
+        currency: row.currency,
+        amountMinor: parseInt(row.amount_minor, 10),
+        status: row.status,
+        idempotencyKey: row.idempotency_key,
+        reconciliationNeeded: row.reconciliation_needed,
+        reconciliationAttempts: row.reconciliation_attempts,
+        lastReconciledAt: row.last_reconciled_at,
+        checkoutSessionId: row.checkout_session_id ?? null,
+        stagedJobId: row.staged_job_id ?? null,
+        metadata: row.metadata,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at
+      };
+    } catch {
+      return null;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
    * ATOMIC PAYMENT-TO-JOB TRANSITION
    * Executes in a single PostgreSQL transaction:
    * 1. Locks payment_order FOR UPDATE.
@@ -1259,6 +1340,312 @@ export class DurablePaymentRepository {
         createdAt: r.created_at,
         updatedAt: r.updated_at
       }));
+    } finally {
+      client.release();
+    }
+  }
+
+  // ─── P1-10: Durable Webhook Deduplication & Transactional Outbox ─────────────
+
+  /**
+   * Atomically persists a verified Razorpay webhook event and (for payment capture/paid events)
+   * enqueues a deduplicated print-job activation task inside the SAME PostgreSQL transaction.
+   *
+   * Guarantees:
+   * - Duplicate webhook deliveries (same eventId OR same orderId+paymentId) never enqueue duplicates.
+   * - Callers only acknowledge HTTP 200 to Razorpay AFTER this transaction commits durably.
+   */
+  async recordWebhookAndEnqueueActivation(params: {
+    eventId: string;
+    eventType: string;
+    rawPayload: string;
+    shopId?: string | null;
+    activation?: {
+      providerOrderId: string;
+      providerPaymentId: string;
+      amountMinor: number;
+      currency: string;
+      paymentMethod?: string;
+      signatureHash: string;
+      payload?: Record<string, unknown>;
+    } | null;
+  }): Promise<{
+    duplicate: boolean;
+    outboxId: number | null;
+    outboxDuplicate: boolean;
+  }> {
+    if (!params.eventId || params.eventId.trim().length === 0) {
+      throw new Error('eventId is required for durable webhook deduplication.');
+    }
+    const cleanEventId = params.eventId.trim().slice(0, 190);
+    const payloadHash = crypto.createHash('sha256').update(params.rawPayload, 'utf8').digest('hex');
+
+    let parsedJson: Record<string, unknown> = {};
+    try {
+      const p = JSON.parse(params.rawPayload);
+      if (p && typeof p === 'object') parsedJson = p;
+    } catch {
+      parsedJson = {};
+    }
+
+    const client = await this.database.connect();
+    try {
+      await client.query('BEGIN');
+
+      // Ensure tables exist lazily if schema migration hasn't run yet in test environments
+      await client.query(`
+        CREATE TABLE IF NOT EXISTS public.payment_activation_outbox (
+          id BIGSERIAL PRIMARY KEY,
+          event_id TEXT NOT NULL,
+          event_type TEXT NOT NULL,
+          provider_order_id TEXT NOT NULL,
+          provider_payment_id TEXT NOT NULL,
+          shop_id TEXT,
+          amount_minor BIGINT NOT NULL DEFAULT 0,
+          currency VARCHAR(16) NOT NULL DEFAULT 'INR',
+          payment_method VARCHAR(64),
+          signature_hash CHAR(64) NOT NULL,
+          payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+          status VARCHAR(24) NOT NULL DEFAULT 'PENDING',
+          attempts INT NOT NULL DEFAULT 0,
+          max_attempts INT NOT NULL DEFAULT 10,
+          next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          last_error TEXT,
+          activated_job_id TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          completed_at TIMESTAMPTZ,
+          UNIQUE (provider_order_id, provider_payment_id)
+        )
+      `);
+
+      // 1. Durable event deduplication inside transaction
+      const dedupeRes = await client.query<{ event_id: string }>(
+        `INSERT INTO public.razorpay_webhook_events
+           (event_id, event_type, payload_hash, raw_payload, processing_status, received_at)
+         VALUES ($1, $2, $3, $4::jsonb, 'RECEIVED', NOW())
+         ON CONFLICT (event_id) DO NOTHING
+         RETURNING event_id`,
+        [cleanEventId, params.eventType || 'unknown', payloadHash, JSON.stringify(parsedJson)]
+      );
+
+      if (!dedupeRes.rowCount || dedupeRes.rowCount === 0) {
+        await client.query('COMMIT');
+        return { duplicate: true, outboxId: null, outboxDuplicate: true };
+      }
+
+      // 2. Transactional outbox enqueue for payment captures (deduplicated by orderId + paymentId)
+      let outboxId: number | null = null;
+      let outboxDuplicate = false;
+
+      if (params.activation && params.activation.providerOrderId && params.activation.providerPaymentId) {
+        const outboxRes = await client.query<{ id: string }>(
+          `INSERT INTO public.payment_activation_outbox
+             (event_id, event_type, provider_order_id, provider_payment_id, shop_id,
+              amount_minor, currency, payment_method, signature_hash, payload, status, next_attempt_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, 'PENDING', NOW())
+           ON CONFLICT (provider_order_id, provider_payment_id) DO NOTHING
+           RETURNING id::text`,
+          [
+            cleanEventId,
+            params.eventType || 'payment.captured',
+            params.activation.providerOrderId,
+            params.activation.providerPaymentId,
+            params.shopId || null,
+            Math.max(0, Math.round(params.activation.amountMinor || 0)),
+            (params.activation.currency || 'INR').toUpperCase(),
+            params.activation.paymentMethod || 'upi',
+            params.activation.signatureHash,
+            JSON.stringify(params.activation.payload || {})
+          ]
+        );
+
+        if (outboxRes.rowCount && outboxRes.rowCount > 0) {
+          outboxId = Number(outboxRes.rows[0].id);
+        } else {
+          outboxDuplicate = true;
+        }
+      }
+
+      await client.query('COMMIT');
+      return { duplicate: false, outboxId, outboxDuplicate };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Claims due outbox entries using FOR UPDATE SKIP LOCKED so concurrent workers
+   * never double-activate the same paid order.
+   */
+  async claimDueActivationOutboxJobs(limit = 10): Promise<Array<{
+    id: number;
+    eventId: string;
+    eventType: string;
+    providerOrderId: string;
+    providerPaymentId: string;
+    shopId: string | null;
+    amountMinor: number;
+    currency: string;
+    paymentMethod: string;
+    signatureHash: string;
+    payload: Record<string, unknown>;
+    attempts: number;
+    maxAttempts: number;
+  }>> {
+    const safeLimit = Math.min(Math.max(1, limit), 50);
+    const client = await this.database.connect();
+    try {
+      await client.query('BEGIN');
+      const res = await client.query<{
+        id: string;
+        event_id: string;
+        event_type: string;
+        provider_order_id: string;
+        provider_payment_id: string;
+        shop_id: string | null;
+        amount_minor: string;
+        currency: string;
+        payment_method: string | null;
+        signature_hash: string;
+        payload: Record<string, unknown>;
+        attempts: number;
+        max_attempts: number;
+      }>(
+        `WITH due AS (
+           SELECT id
+           FROM public.payment_activation_outbox
+           WHERE (
+             (status IN ('PENDING', 'FAILED_RETRYABLE') AND next_attempt_at <= NOW())
+             OR (status = 'PROCESSING' AND updated_at <= NOW() - INTERVAL '2 minutes')
+           )
+             AND attempts < max_attempts
+           ORDER BY next_attempt_at ASC, id ASC
+           LIMIT $1
+           FOR UPDATE SKIP LOCKED
+         )
+         UPDATE public.payment_activation_outbox o
+         SET status = 'PROCESSING',
+             attempts = o.attempts + 1,
+             updated_at = NOW()
+         FROM due
+         WHERE o.id = due.id
+         RETURNING o.id::text, o.event_id, o.event_type, o.provider_order_id, o.provider_payment_id,
+                   o.shop_id, o.amount_minor::text, o.currency, o.payment_method,
+                   o.signature_hash, COALESCE(o.payload, '{}'::jsonb) AS payload,
+                   o.attempts, o.max_attempts`,
+        [safeLimit]
+      );
+      await client.query('COMMIT');
+      return res.rows.map((r) => ({
+        id: Number(r.id),
+        eventId: r.event_id,
+        eventType: r.event_type,
+        providerOrderId: r.provider_order_id,
+        providerPaymentId: r.provider_payment_id,
+        shopId: r.shop_id,
+        amountMinor: parseInt(r.amount_minor, 10) || 0,
+        currency: r.currency || 'INR',
+        paymentMethod: r.payment_method || 'upi',
+        signatureHash: r.signature_hash,
+        payload: r.payload || {},
+        attempts: Number(r.attempts),
+        maxAttempts: Number(r.max_attempts)
+      }));
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Marks an outbox activation job as COMPLETED and updates the corresponding webhook event status.
+   */
+  async completeActivationOutboxJob(params: {
+    outboxId: number;
+    eventId: string;
+    activatedJobId?: string | null;
+  }): Promise<void> {
+    const client = await this.database.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `UPDATE public.payment_activation_outbox
+         SET status = 'COMPLETED',
+             activated_job_id = COALESCE($2, activated_job_id),
+             last_error = NULL,
+             completed_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $1`,
+        [params.outboxId, params.activatedJobId || null]
+      );
+      await client.query(
+        `UPDATE public.razorpay_webhook_events
+         SET processing_status = 'PROCESSED',
+             processed_at = NOW()
+         WHERE event_id = $1`,
+        [params.eventId]
+      ).catch(() => {});
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Schedules an outbox activation job for exponential-backoff retry or marks it DEAD_LETTER
+   * once max_attempts is reached (or when marked terminal).
+   */
+  async failActivationOutboxJob(params: {
+    outboxId: number;
+    eventId: string;
+    attempts: number;
+    maxAttempts: number;
+    errorMessage: string;
+    terminal?: boolean;
+  }): Promise<{ status: 'FAILED_RETRYABLE' | 'DEAD_LETTER'; nextDelaySeconds: number }> {
+    const isTerminal = Boolean(params.terminal) || params.attempts >= params.maxAttempts;
+    const status = isTerminal ? 'DEAD_LETTER' : 'FAILED_RETRYABLE';
+    const nextDelaySeconds = isTerminal
+      ? 0
+      : Math.min(600, Math.max(5, Math.pow(2, Math.max(0, params.attempts - 1)) * 5));
+
+    const client = await this.database.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `UPDATE public.payment_activation_outbox
+         SET status = $2,
+             last_error = $3,
+             next_attempt_at = CASE
+               WHEN $2 = 'DEAD_LETTER' THEN NOW()
+               ELSE NOW() + ($4::text || ' seconds')::interval
+             END,
+             updated_at = NOW()
+         WHERE id = $1`,
+        [params.outboxId, status, params.errorMessage.slice(0, 1000), String(nextDelaySeconds)]
+      );
+      if (isTerminal) {
+        await client.query(
+          `UPDATE public.razorpay_webhook_events
+           SET processing_status = 'FAILED'
+           WHERE event_id = $1`,
+          [params.eventId]
+        ).catch(() => {});
+      }
+      await client.query('COMMIT');
+      return { status, nextDelaySeconds };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
     } finally {
       client.release();
     }

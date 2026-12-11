@@ -1,64 +1,214 @@
 import crypto from 'crypto';
 
-// Master encryption key derived from environment variable or secure PBKDF2/scrypt salt
-// Encryption key MUST be stored separately from the database
-const RAW_KEY = process.env.PAYMENT_CREDENTIAL_ENCRYPTION_KEY || process.env.MASTER_ENCRYPTION_KEY || process.env.ENCRYPTION_SECRET;
-const SALT = Buffer.from('printflow-payment-vault-salt-2026-v1', 'utf8');
+const LEGACY_KDF_SALT = Buffer.from('printflow-payment-vault-salt-2026-v1', 'utf8');
+const V2_KDF_SALT = Buffer.from('easytoprint-payment-vault-salt-2026-v2', 'utf8');
+const MIN_KEY_MATERIAL_LENGTH = 32;
 
-// Derive a fixed 32-byte key for AES-256-GCM
-const DERIVED_KEY: Buffer = RAW_KEY
-  ? (RAW_KEY.length === 64
-      ? Buffer.from(RAW_KEY, 'hex')
-      : crypto.scryptSync(RAW_KEY, SALT, 32))
-  : crypto.scryptSync(process.env.SESSION_SECRET || 'printflow-secure-payment-credentials-master-2026', SALT, 32);
+// Ephemeral per-process key used ONLY in non-production dev/test environments when no env key is set.
+// Never hardcoded and never permitted in NODE_ENV === 'production'.
+let ephemeralDevKey: Buffer | null = null;
+const derivedKeyCache = new Map<string, Buffer>();
+
+function getPrimaryKeyMaterial(): string | null {
+  const candidates = [
+    process.env.PAYMENT_CREDENTIAL_ENCRYPTION_KEY,
+    process.env.MASTER_ENCRYPTION_KEY,
+    process.env.ENCRYPTION_SECRET
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim().length > 0) {
+      return candidate.trim();
+    }
+  }
+  return null;
+}
+
+function getLegacyMigrationKeyMaterial(): string | null {
+  const candidate = process.env.LEGACY_PAYMENT_ENCRYPTION_KEY;
+  if (typeof candidate === 'string' && candidate.trim().length > 0) {
+    return candidate.trim();
+  }
+  return null;
+}
+
+function deriveAes256Key(rawKey: string, salt: Buffer, cachePrefix: string): Buffer {
+  const cacheKey = `${cachePrefix}:${crypto.createHash('sha256').update(rawKey).digest('hex')}`;
+  const cached = derivedKeyCache.get(cacheKey);
+  if (cached) return cached;
+
+  let derived: Buffer;
+  if (/^[0-9a-fA-F]{64}$/.test(rawKey)) {
+    derived = Buffer.from(rawKey, 'hex');
+  } else {
+    derived = crypto.scryptSync(rawKey, salt, 32);
+  }
+  derivedKeyCache.set(cacheKey, derived);
+  return derived;
+}
+
+export function isProductionEncryptionKeyConfigured(): boolean {
+  const raw = getPrimaryKeyMaterial();
+  return Boolean(raw && raw.length >= MIN_KEY_MATERIAL_LENGTH);
+}
 
 /**
- * Encrypts a secret at the application layer using authenticated AES-256-GCM.
+ * Fails fast in production when PAYMENT_CREDENTIAL_ENCRYPTION_KEY is missing or weak.
+ * Never falls back to any hardcoded static string.
+ */
+export function assertProductionEncryptionKeyConfigured(): void {
+  if (process.env.NODE_ENV !== 'production') return;
+  const raw = getPrimaryKeyMaterial();
+  if (!raw || raw.length < MIN_KEY_MATERIAL_LENGTH) {
+    throw new Error(
+      'FATAL: PAYMENT_CREDENTIAL_ENCRYPTION_KEY (minimum 32 characters or 64-char hex key) is required in production to protect merchant payment credentials.'
+    );
+  }
+}
+
+function resolveActivePrimaryKey(explicitKey?: string): Buffer {
+  const raw = (explicitKey && explicitKey.trim()) || getPrimaryKeyMaterial();
+  if (raw) {
+    if (process.env.NODE_ENV === 'production' && raw.length < MIN_KEY_MATERIAL_LENGTH) {
+      throw new Error(
+        'PAYMENT_CREDENTIAL_ENCRYPTION_KEY must be at least 32 characters (or 64 hex characters) in production.'
+      );
+    }
+    return deriveAes256Key(raw, V2_KDF_SALT, 'v2');
+  }
+
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'PAYMENT_CREDENTIAL_ENCRYPTION_KEY is not configured. Refusing to encrypt or decrypt merchant credentials without a dedicated key in production.'
+    );
+  }
+
+  if (!ephemeralDevKey) {
+    ephemeralDevKey = crypto.randomBytes(32);
+  }
+  return ephemeralDevKey;
+}
+
+function decryptWithKey(key: Buffer, ivHex: string, tagHex: string, ciphertextHex: string): string {
+  const iv = Buffer.from(ivHex, 'hex');
+  const authTag = Buffer.from(tagHex, 'hex');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(authTag);
+
+  let decrypted = decipher.update(ciphertextHex, 'hex', 'utf8');
+  decrypted += decipher.final('utf8');
+  return decrypted;
+}
+
+export function isLegacyCiphertextFormat(encryptedPayload: string): boolean {
+  if (!encryptedPayload || typeof encryptedPayload !== 'string') return false;
+  const parts = encryptedPayload.split(':');
+  return parts.length === 4 && parts[0] === 'aes-256-gcm';
+}
+
+/**
+ * Encrypts a secret at the application layer using authenticated AES-256-GCM (v2 versioned envelope).
  * Never stores secrets in plaintext in PostgreSQL or memory.
  */
-export function encryptSecret(plaintext: string): string {
+export function encryptSecret(plaintext: string, explicitKey?: string): string {
   if (!plaintext || typeof plaintext !== 'string') {
     throw new Error('Invalid plaintext secret provided for encryption');
   }
 
-  // 12-byte recommended IV for AES-GCM
+  const key = resolveActivePrimaryKey(explicitKey);
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', DERIVED_KEY, iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
 
   let ciphertext = cipher.update(plaintext, 'utf8', 'hex');
   ciphertext += cipher.final('hex');
 
   const authTag = cipher.getAuthTag();
 
-  // Serialization format: aes-256-gcm:iv:tag:ciphertext
-  return `aes-256-gcm:${iv.toString('hex')}:${authTag.toString('hex')}:${ciphertext}`;
+  // Serialization format: aes-256-gcm:v2:iv:tag:ciphertext
+  return `aes-256-gcm:v2:${iv.toString('hex')}:${authTag.toString('hex')}:${ciphertext}`;
 }
 
 /**
- * Decrypts an authenticated AES-256-GCM secret.
- * Verifies authenticity tag to prevent tampering.
+ * Decrypts an authenticated AES-256-GCM secret (supports v2 and legacy v1 envelopes).
+ * During key rotation windows, falls back ONLY to explicitly configured LEGACY_PAYMENT_ENCRYPTION_KEY
+ * from the environment (never a hardcoded key) so existing merchant Razorpay credentials remain readable.
  */
-export function decryptSecret(encryptedPayload: string): string {
+export function decryptSecret(
+  encryptedPayload: string,
+  options?: { explicitKey?: string; legacyKey?: string }
+): string {
   if (!encryptedPayload || typeof encryptedPayload !== 'string') {
     throw new Error('Invalid encrypted payload provided for decryption');
   }
 
   const parts = encryptedPayload.split(':');
-  if (parts.length !== 4 || parts[0] !== 'aes-256-gcm') {
-    throw new Error('Unrecognized ciphertext format; expected aes-256-gcm:iv:tag:ciphertext');
+
+  // v2 format: aes-256-gcm:v2:iv:tag:ciphertext
+  if (parts.length === 5 && parts[0] === 'aes-256-gcm' && parts[1] === 'v2') {
+    const [, , ivHex, tagHex, ciphertextHex] = parts;
+    const primaryKey = resolveActivePrimaryKey(options?.explicitKey);
+    return decryptWithKey(primaryKey, ivHex, tagHex, ciphertextHex);
   }
 
-  const [, ivHex, tagHex, ciphertextHex] = parts;
-  const iv = Buffer.from(ivHex, 'hex');
-  const authTag = Buffer.from(tagHex, 'hex');
+  // Legacy v1 format: aes-256-gcm:iv:tag:ciphertext
+  if (parts.length === 4 && parts[0] === 'aes-256-gcm') {
+    const [, ivHex, tagHex, ciphertextHex] = parts;
 
-  const decipher = crypto.createDecipheriv('aes-256-gcm', DERIVED_KEY, iv);
-  decipher.setAuthTag(authTag);
+    // 1. Try primary key derived with legacy salt (in case primary key was used directly with v1 format)
+    const rawPrimary = (options?.explicitKey && options.explicitKey.trim()) || getPrimaryKeyMaterial();
+    if (rawPrimary) {
+      try {
+        const primaryV1Key = deriveAes256Key(rawPrimary, LEGACY_KDF_SALT, 'v1');
+        return decryptWithKey(primaryV1Key, ivHex, tagHex, ciphertextHex);
+      } catch {
+        // Continue to try v2 derivation or explicit legacy migration key
+      }
+      try {
+        const primaryV2Key = deriveAes256Key(rawPrimary, V2_KDF_SALT, 'v2');
+        return decryptWithKey(primaryV2Key, ivHex, tagHex, ciphertextHex);
+      } catch {
+        // Continue to explicit legacy migration key
+      }
+    }
 
-  let decrypted = decipher.update(ciphertextHex, 'hex', 'utf8');
-  decrypted += decipher.final('utf8');
+    // 2. Try explicitly supplied LEGACY_PAYMENT_ENCRYPTION_KEY (operator-provided during migration only)
+    const rawLegacy = (options?.legacyKey && options.legacyKey.trim()) || getLegacyMigrationKeyMaterial();
+    if (rawLegacy) {
+      const legacyKey = deriveAes256Key(rawLegacy, LEGACY_KDF_SALT, 'v1-legacy');
+      return decryptWithKey(legacyKey, ivHex, tagHex, ciphertextHex);
+    }
 
-  return decrypted;
+    // 3. In non-production dev/test mode, try ephemeral dev key
+    if (process.env.NODE_ENV !== 'production' && ephemeralDevKey) {
+      return decryptWithKey(ephemeralDevKey, ivHex, tagHex, ciphertextHex);
+    }
+
+    throw new Error(
+      'Unable to decrypt legacy payment credential. Set LEGACY_PAYMENT_ENCRYPTION_KEY during key migration and run scripts/migrate-payment-credentials.ts.'
+    );
+  }
+
+  throw new Error('Unrecognized ciphertext format; expected aes-256-gcm:v2:iv:tag:ciphertext or legacy aes-256-gcm:iv:tag:ciphertext');
+}
+
+/**
+ * Safely re-encrypts an existing credential payload into the v2 envelope using the target key,
+ * verifying round-trip integrity without ever exposing plaintext.
+ */
+export function reencryptSecret(
+  encryptedPayload: string,
+  options?: { legacyKey?: string; targetKey?: string }
+): { reencrypted: string; wasLegacy: boolean } {
+  const wasLegacy = isLegacyCiphertextFormat(encryptedPayload);
+  const plaintext = decryptSecret(encryptedPayload, {
+    explicitKey: options?.targetKey,
+    legacyKey: options?.legacyKey
+  });
+  const reencrypted = encryptSecret(plaintext, options?.targetKey);
+  const roundTrip = decryptSecret(reencrypted, { explicitKey: options?.targetKey });
+  if (roundTrip !== plaintext) {
+    throw new Error('Re-encryption integrity verification failed.');
+  }
+  return { reencrypted, wasLegacy };
 }
 
 /**

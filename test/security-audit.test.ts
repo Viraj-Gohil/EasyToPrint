@@ -414,7 +414,7 @@ async function runSecurityTests() {
   {
     const { secretBase32, otpauthUrl } = generateMfaEnrollment('admin@printflow.io');
     assert(secretBase32.length >= 16, 'Generates high-entropy Base32 TOTP secret');
-    assert(otpauthUrl.startsWith('otpauth://totp/PrintFlow:admin%40printflow.io'), 'Generates valid standard otpauth:// QR URI');
+    assert(otpauthUrl.startsWith('otpauth://totp/EasyToPrint:admin%40printflow.io'), 'Generates valid standard otpauth:// QR URI');
 
     // Generate current RFC 6238 token using the library's internal step computation
     const { plainCodes, hashedCodes } = generateRecoveryCodes(8);

@@ -40,6 +40,10 @@ Disallow: /agent/
 Disallow: /customer
 Disallow: /customer/
 Disallow: /track-print
+Disallow: /payment
+Disallow: /payment/
+Disallow: /checkout
+Disallow: /checkout/
 Disallow: /s/
 Disallow: /print/
 Disallow: /api/

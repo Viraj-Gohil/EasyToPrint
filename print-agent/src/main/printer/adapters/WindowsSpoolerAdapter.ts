@@ -232,6 +232,9 @@ export class WindowsSpoolerAdapter implements IPrinterAdapter {
       submitted: result.submitted,
       jobId: result.jobId,
       spoolerJobId: result.spoolerJobId,
+      spoolerOutcome: result.spoolerOutcome,
+      pagesPrinted: result.pagesPrinted,
+      spoolerEvidence: result.spoolerEvidence,
       adapterName: this.adapterName,
       error: result.errorMessage
     };

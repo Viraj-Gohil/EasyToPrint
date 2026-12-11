@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification, shell, dialog, clipboard } from 'electron';
+import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification, shell, dialog, clipboard, protocol } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -21,10 +21,29 @@ import { printerManager } from './printer/WindowsPrinterManager.js';
 import { logger } from './logger/AgentLogger.js';
 import { systemHealthManager } from './health/SystemHealthManager.js';
 import { ConnectivityService, ConnectivityReason } from './network/ConnectivityService.js';
+import { AutoUpdateService } from './updater/AutoUpdateService.js';
 import { AgentConfig, AgentConnectionStatus } from '../renderer/types/agent.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+const APP_PROTOCOL_SCHEME = 'app';
+const APP_PROTOCOL_HOST = 'easytoprint-agent';
+const APP_PROTOCOL_ORIGIN = `${APP_PROTOCOL_SCHEME}://${APP_PROTOCOL_HOST}`;
+
+// P0-08: Register privileged local custom scheme so Vite ES modules execute cleanly
+// with webSecurity: true and sandbox: true (without allow-file-access-from-files).
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: APP_PROTOCOL_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true
+    }
+  }
+]);
 
 const electronApp = app as typeof app & { isQuitting?: boolean };
 electronApp.isQuitting = false;
@@ -32,6 +51,7 @@ electronApp.isQuitting = false;
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let connectivityService: ConnectivityService | null = null;
+let autoUpdateService: AutoUpdateService | null = null;
 let unsubscribeConnectivity: (() => void) | null = null;
 let isQuitting = false;
 let hasShutdownServices = false;
@@ -39,20 +59,107 @@ let lastNotifiedStatus: AgentConnectionStatus | null = null;
 const notifiedJobIds = new Set<string>();
 let hasShownFatalDialog = false;
 
+function resolveRendererDistDir(): string | null {
+  const candidates = app.isPackaged
+    ? [
+        path.resolve(__dirname, '../renderer'),
+        path.join(app.getAppPath(), 'dist', 'renderer'),
+        path.join(process.resourcesPath, 'app.asar', 'dist', 'renderer')
+      ]
+    : [
+        path.resolve(__dirname, '../renderer'),
+        path.resolve(__dirname, '../../dist/renderer')
+      ];
+  return candidates.find((dir) => fs.existsSync(path.join(dir, 'index.html'))) || null;
+}
+
+function getStaticMimeType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  const map: Record<string, string> = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'application/javascript; charset=utf-8',
+    '.mjs': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.ico': 'image/x-icon',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+    '.ttf': 'font/ttf'
+  };
+  return map[ext] || 'application/octet-stream';
+}
+
+function registerAppProtocolHandler(): void {
+  protocol.handle(APP_PROTOCOL_SCHEME, async (request) => {
+    try {
+      const parsed = new URL(request.url);
+      if (parsed.hostname !== APP_PROTOCOL_HOST) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      const rendererRoot = resolveRendererDistDir();
+      if (!rendererRoot) {
+        return new Response('Renderer bundle missing', { status: 500 });
+      }
+
+      let relPath = decodeURIComponent(parsed.pathname || '/');
+      if (relPath === '/' || relPath === '') {
+        relPath = '/index.html';
+      }
+      const normalizedRel = relPath.replace(/^\/+/, '');
+      const candidatePath = path.resolve(rendererRoot, normalizedRel);
+      const resolvedRoot = path.resolve(rendererRoot);
+
+      // Strict path-traversal boundary check
+      if (candidatePath !== resolvedRoot && !candidatePath.startsWith(resolvedRoot + path.sep)) {
+        return new Response('Forbidden', { status: 403 });
+      }
+
+      let fileToServe = candidatePath;
+      if (!fs.existsSync(fileToServe) || !fs.statSync(fileToServe).isFile()) {
+        // SPA fallback to index.html for client-side routes without file extension
+        if (!path.extname(normalizedRel)) {
+          fileToServe = path.join(resolvedRoot, 'index.html');
+        } else {
+          return new Response('Not Found', { status: 404 });
+        }
+      }
+
+      const data = await fs.promises.readFile(fileToServe);
+      return new Response(data, {
+        status: 200,
+        headers: {
+          'Content-Type': getStaticMimeType(fileToServe),
+          'X-Content-Type-Options': 'nosniff'
+        }
+      });
+    } catch (err: any) {
+      logger.error('AGENT', `[PROTOCOL] Failed to serve app:// asset: ${err?.message || err}`);
+      return new Response('Internal Server Error', { status: 500 });
+    }
+  });
+}
+
 /**
  * Validates that IPC invocations originate strictly from the authorized EasyToPrint main window
- * loaded from the local app bundle (file://) or trusted dev server origin.
+ * loaded from the local app:// bundle origin (or trusted Vite dev server when unpackaged).
  */
 function assertTrustedIpcSender(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): void {
   if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
     throw new Error('Unauthorized IPC sender.');
   }
   const frameUrl = event.senderFrame?.url || '';
-  if (!frameUrl) return;
-  const isFileBundle = frameUrl.startsWith('file://');
+  if (!frameUrl) {
+    throw new Error('Unauthorized IPC frame origin.');
+  }
+  const isAppBundle = frameUrl.startsWith(`${APP_PROTOCOL_ORIGIN}/`) || frameUrl === APP_PROTOCOL_ORIGIN;
   const devServerUrl = process.env.VITE_DEV_SERVER_URL || '';
   const isTrustedDev = !app.isPackaged && Boolean(devServerUrl) && frameUrl.startsWith(devServerUrl);
-  if (!isFileBundle && !isTrustedDev) {
+  if (!isAppBundle && !isTrustedDev) {
     throw new Error('Unauthorized IPC frame origin.');
   }
 }
@@ -70,6 +177,10 @@ function shutdownBackgroundServices(): void {
   try {
     connectivityService?.stop();
     connectivityService = null;
+  } catch {}
+  try {
+    autoUpdateService?.stop();
+    autoUpdateService = null;
   } catch {}
   try {
     agentService.stop();
@@ -177,6 +288,7 @@ if (!gotTheLock) {
 
   app.whenReady().then(async () => {
     try {
+      registerAppProtocolHandler();
       localVault.reloadConfig();
       createMainWindow();
       createSystemTray();
@@ -282,6 +394,23 @@ if (!gotTheLock) {
         updateTrayMenu();
       });
 
+      // P1-13: Initialize real signed AutoUpdateService with active-job deferral
+      const configuredBaseUrl = (localVault.getConfig().serverUrl || 'https://api.easytoprint.app').replace(/\/+$/, '');
+      const defaultFeedUrl = /^https:\/\//i.test(configuredBaseUrl)
+        ? `${configuredBaseUrl}/api/agent/releases/latest`
+        : 'https://api.easytoprint.app/api/agent/releases/latest';
+      autoUpdateService = new AutoUpdateService({
+        currentVersion: app.getVersion() || '1.4.2',
+        feedUrl: process.env.EASYTOPRINT_UPDATE_URL || defaultFeedUrl,
+        publicKeyPem: process.env.EASYTOPRINT_UPDATE_PUBLIC_KEY || '',
+        hasActivePrintJobs: () => agentService.hasActivePrintJobs(),
+        onStateChanged: (snapshot) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('event:updater-changed', snapshot);
+          }
+        }
+      });
+
       // Start mandatory startup connectivity verification immediately (non-blocking)
       void connectivityService.startStartupSequence();
     } catch (startupError: any) {
@@ -293,9 +422,6 @@ if (!gotTheLock) {
     }
   });
 }
-
-// Allow local ES module asset loading across file:// protocol
-app.commandLine.appendSwitch('allow-file-access-from-files');
 
 function resolvePreloadPath(): string {
   const candidates = app.isPackaged
@@ -333,18 +459,19 @@ function createMainWindow() {
       preload: resolvePreloadPath(),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
-      webSecurity: false,
-      devTools: true
+      sandbox: true,
+      webSecurity: true,
+      devTools: !app.isPackaged
     }
   });
 
-  // Prevent opening secondary windows or navigating away to bypass startup verification
+  // Prevent opening secondary windows or navigating away to untrusted origins
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
     const devServerUrl = process.env.VITE_DEV_SERVER_URL || '';
     const isAllowedLocal =
-      targetUrl.startsWith('file://') ||
+      targetUrl.startsWith(`${APP_PROTOCOL_ORIGIN}/`) ||
+      targetUrl === APP_PROTOCOL_ORIGIN ||
       (!app.isPackaged && Boolean(devServerUrl) && targetUrl.startsWith(devServerUrl));
     if (!isAllowedLocal) {
       event.preventDefault();
@@ -368,34 +495,33 @@ function createMainWindow() {
     writeCrashErrorLog('render-process-gone', new Error(errMsg));
   });
 
-  // Enable F12 and Ctrl+Shift+I to toggle DevTools for troubleshooting
+  // P0-08: Disable DevTools shortcuts in packaged production builds; allow only in unpackaged dev builds
   mainWindow.webContents.on('before-input-event', (event, input) => {
-    if ((input.key === 'F12' && input.type === 'keyDown') ||
-        (input.control && input.shift && input.key.toLowerCase() === 'i' && input.type === 'keyDown')) {
-      mainWindow?.webContents.toggleDevTools();
+    const isDevToolsShortcut =
+      (input.key === 'F12' && input.type === 'keyDown') ||
+      (input.control && input.shift && ['i', 'j', 'c'].includes(input.key.toLowerCase()) && input.type === 'keyDown');
+    if (isDevToolsShortcut) {
       event.preventDefault();
+      if (!app.isPackaged) {
+        mainWindow?.webContents.toggleDevTools();
+      }
     }
   });
 
-  const loadLocalBundle = () => {
-    const bundleCandidates = app.isPackaged
-      ? [
-          path.join(__dirname, '../renderer/index.html'),
-          path.join(app.getAppPath(), 'dist', 'renderer', 'index.html'),
-          path.join(process.resourcesPath, 'app.asar', 'dist', 'renderer', 'index.html')
-        ]
-      : [
-          path.join(__dirname, '../renderer/index.html'),
-          path.resolve(__dirname, '../../dist/renderer/index.html')
-        ];
+  if (app.isPackaged) {
+    mainWindow.webContents.on('devtools-opened', () => {
+      mainWindow?.webContents.closeDevTools();
+    });
+  }
 
-    const resolvedBundle = bundleCandidates.find((candidate) => fs.existsSync(candidate));
-    if (resolvedBundle) {
-      mainWindow?.loadFile(resolvedBundle).catch((err) => {
-        logger.error('AGENT', `[WINDOW] Failed to load renderer bundle (${resolvedBundle}): ${err.message}`);
+  const loadLocalBundle = () => {
+    const rendererRoot = resolveRendererDistDir();
+    if (rendererRoot) {
+      mainWindow?.loadURL(`${APP_PROTOCOL_ORIGIN}/index.html`).catch((err) => {
+        logger.error('AGENT', `[WINDOW] Failed to load renderer bundle (${APP_PROTOCOL_ORIGIN}/index.html): ${err.message}`);
       });
     } else {
-      const msg = `No built renderer bundle found. Searched: ${bundleCandidates.join(', ')}`;
+      const msg = 'No built renderer bundle found in dist/renderer.';
       logger.error('AGENT', `[WINDOW] ${msg}`);
       writeCrashErrorLog('missingRendererBundle', new Error(msg));
     }
@@ -579,7 +705,8 @@ ipcMain.handle('agent:get-config', (event) => {
   return localVault.getPublicConfig();
 });
 
-ipcMain.handle('agent:save-config', (_event, partial: unknown) => {
+ipcMain.handle('agent:save-config', (event, partial: unknown) => {
+  assertTrustedIpcSender(event);
   if (!partial || typeof partial !== 'object' || Array.isArray(partial) || 'authToken' in partial) {
     return { success: false, error: 'Invalid settings payload.' };
   }
@@ -628,7 +755,8 @@ ipcMain.handle('agent:save-config', (_event, partial: unknown) => {
   return result;
 });
 
-ipcMain.handle('agent:pair-device', async (_event, pairingData: unknown) => {
+ipcMain.handle('agent:pair-device', async (event, pairingData: unknown) => {
+  assertTrustedIpcSender(event);
   if (!pairingData || typeof pairingData !== 'object' || Array.isArray(pairingData)) {
     return { success: false, error: 'Enter the backend URL, shop ID, token, and device name.' };
   }
@@ -655,7 +783,8 @@ ipcMain.handle('agent:pair-device', async (_event, pairingData: unknown) => {
   });
 });
 
-ipcMain.handle('agent:disconnect-device', async () => {
+ipcMain.handle('agent:disconnect-device', async (event) => {
+  assertTrustedIpcSender(event);
   const result = await agentService.disconnectDevice();
   if (result.success) {
     app.setLoginItemSettings({ openAtLogin: false });
@@ -663,39 +792,50 @@ ipcMain.handle('agent:disconnect-device', async () => {
   return result;
 });
 
-ipcMain.handle('agent:get-status', () => {
+ipcMain.handle('agent:get-status', (event) => {
+  assertTrustedIpcSender(event);
   return agentService.getStatus();
 });
 
-ipcMain.handle('agent:get-shop-info', async () => {
+ipcMain.handle('agent:get-shop-info', async (event) => {
+  assertTrustedIpcSender(event);
   return agentService.getShopInfo();
 });
 
-ipcMain.handle('agent:get-entitlements', () => {
+ipcMain.handle('agent:get-entitlements', (event) => {
+  assertTrustedIpcSender(event);
   return agentService.getEntitlements();
 });
 
-ipcMain.handle('agent:test-connection', async () => agentService.testConnection());
+ipcMain.handle('agent:test-connection', async (event) => {
+  assertTrustedIpcSender(event);
+  return agentService.testConnection();
+});
 
-ipcMain.handle('agent:reset-config', () => {
+ipcMain.handle('agent:reset-config', (event) => {
+  assertTrustedIpcSender(event);
   const result = agentService.resetConfig();
   if (result.success) app.setLoginItemSettings({ openAtLogin: false });
   return result;
 });
 
-ipcMain.handle('agent:get-metrics', () => {
+ipcMain.handle('agent:get-metrics', (event) => {
+  assertTrustedIpcSender(event);
   return localVault.getMetrics();
 });
 
-ipcMain.handle('printer:get-list', () => {
+ipcMain.handle('printer:get-list', (event) => {
+  assertTrustedIpcSender(event);
   return printerManager.getCachedPrinters();
 });
 
-ipcMain.handle('printer:is-scanning', () => {
+ipcMain.handle('printer:is-scanning', (event) => {
+  assertTrustedIpcSender(event);
   return agentService.getIsScanningPrinters();
 });
 
-ipcMain.handle('printer:rescan', async () => {
+ipcMain.handle('printer:rescan', async (event) => {
+  assertTrustedIpcSender(event);
   const printers = await agentService.rescanPrinters();
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('event:printers-updated', printers);
@@ -703,46 +843,53 @@ ipcMain.handle('printer:rescan', async () => {
   return printers;
 });
 
-ipcMain.handle('printer:set-registered', async (_event, printerName: unknown, registered: unknown) => {
+ipcMain.handle('printer:set-registered', async (event, printerName: unknown, registered: unknown) => {
+  assertTrustedIpcSender(event);
   if (typeof printerName !== 'string' || !printerName.trim() || typeof registered !== 'boolean') {
     return { success: false, error: 'Select a valid printer registration action.' };
   }
   return agentService.setPrinterRegistered(printerName, registered);
 });
 
-ipcMain.handle('printer:set-enabled', async (_event, printerName: unknown, enabled: unknown) => {
+ipcMain.handle('printer:set-enabled', async (event, printerName: unknown, enabled: unknown) => {
+  assertTrustedIpcSender(event);
   if (typeof printerName !== 'string' || !printerName.trim() || typeof enabled !== 'boolean') {
     return { success: false, error: 'Select a valid printer enablement action.' };
   }
   return agentService.setPrinterEnabled(printerName, enabled);
 });
 
-ipcMain.handle('printer:test-print', async (_event, printerName: unknown) => {
+ipcMain.handle('printer:test-print', async (event, printerName: unknown) => {
+  assertTrustedIpcSender(event);
   if (typeof printerName !== 'string' || !printerName.trim()) {
     return { success: false, printerName: '', message: 'Select a valid installed printer.' };
   }
   return agentService.testPrint(printerName);
 });
 
-ipcMain.handle('printer:get-configs', () => {
+ipcMain.handle('printer:get-configs', (event) => {
+  assertTrustedIpcSender(event);
   return localVault.getAllPrinterConfigs();
 });
 
-ipcMain.handle('printer:save-owner-config', async (_event, printerName: unknown, config: unknown) => {
-  if (typeof printerName !== 'string' || !printerName.trim() || typeof config !== 'object' || !config) {
+ipcMain.handle('printer:save-owner-config', async (event, printerName: unknown, config: unknown) => {
+  assertTrustedIpcSender(event);
+  if (typeof printerName !== 'string' || !printerName.trim() || printerName.length > 256 || typeof config !== 'object' || !config || Array.isArray(config)) {
     return { success: false, error: 'Valid printer name and configuration object required.' };
   }
   return agentService.savePrinterOwnerConfig(printerName, config as any);
 });
 
-ipcMain.handle('printer:reset-config', async (_event, printerName: unknown) => {
+ipcMain.handle('printer:reset-config', async (event, printerName: unknown) => {
+  assertTrustedIpcSender(event);
   if (typeof printerName !== 'string' || !printerName.trim()) {
     return { success: false, error: 'Valid printer name required.' };
   }
   return agentService.resetPrinterConfig(printerName);
 });
 
-ipcMain.handle('printer:get-detection-details', (_event, printerName: unknown) => {
+ipcMain.handle('printer:get-detection-details', (event, printerName: unknown) => {
+  assertTrustedIpcSender(event);
   if (typeof printerName !== 'string' || !printerName.trim()) {
     return { success: false, error: 'Valid printer name required.' };
   }
@@ -750,19 +897,23 @@ ipcMain.handle('printer:get-detection-details', (_event, printerName: unknown) =
   return { success: Boolean(cfg), hardware: cfg?.hardware };
 });
 
-ipcMain.handle('printer:get-driver-status', async () => {
+ipcMain.handle('printer:get-driver-status', async (event) => {
+  assertTrustedIpcSender(event);
   return printerManager.checkDriverStatus();
 });
 
-ipcMain.handle('jobs:get-list', () => {
+ipcMain.handle('jobs:get-list', (event) => {
+  assertTrustedIpcSender(event);
   return localVault.getAllJobs();
 });
 
-ipcMain.handle('queue:get-printer-queues', () => {
+ipcMain.handle('queue:get-printer-queues', (event) => {
+  assertTrustedIpcSender(event);
   return agentService.getPrinterQueues();
 });
 
-ipcMain.handle('queue:pause-printer', (_event, printerName: unknown) => {
+ipcMain.handle('queue:pause-printer', (event, printerName: unknown) => {
+  assertTrustedIpcSender(event);
   if (typeof printerName !== 'string' || !printerName.trim()) {
     return { success: false, error: 'Valid printer name required.' };
   }
@@ -770,7 +921,8 @@ ipcMain.handle('queue:pause-printer', (_event, printerName: unknown) => {
   return { success: result };
 });
 
-ipcMain.handle('queue:resume-printer', (_event, printerName: unknown) => {
+ipcMain.handle('queue:resume-printer', (event, printerName: unknown) => {
+  assertTrustedIpcSender(event);
   if (typeof printerName !== 'string' || !printerName.trim()) {
     return { success: false, error: 'Valid printer name required.' };
   }
@@ -778,35 +930,42 @@ ipcMain.handle('queue:resume-printer', (_event, printerName: unknown) => {
   return { success: result };
 });
 
-ipcMain.handle('jobs:poll-now', async () => {
+ipcMain.handle('jobs:poll-now', async (event) => {
+  assertTrustedIpcSender(event);
   return agentService.pollPendingJobs();
 });
 
-ipcMain.handle('jobs:reprint', async (_event, jobId: unknown) => {
+ipcMain.handle('jobs:reprint', async (event, jobId: unknown) => {
+  assertTrustedIpcSender(event);
   if (typeof jobId !== 'string' || !jobId.trim()) return { success: false, error: 'Invalid job ID.' };
   return agentService.reprintJob(jobId);
 });
 
-ipcMain.handle('jobs:cancel', (_event, jobId: unknown) => {
+ipcMain.handle('jobs:cancel', (event, jobId: unknown) => {
+  assertTrustedIpcSender(event);
   if (typeof jobId !== 'string' || !jobId.trim()) return { success: false, error: 'Invalid job ID.' };
   return agentService.cancelJob(jobId);
 });
 
-ipcMain.handle('jobs:clear-completed', () => {
+ipcMain.handle('jobs:clear-completed', (event) => {
+  assertTrustedIpcSender(event);
   localVault.clearCompletedJobs();
   return true;
 });
 
-ipcMain.handle('logs:get-list', () => {
+ipcMain.handle('logs:get-list', (event) => {
+  assertTrustedIpcSender(event);
   return logger.getRecentLogs();
 });
 
-ipcMain.handle('logs:clear', () => {
+ipcMain.handle('logs:clear', (event) => {
+  assertTrustedIpcSender(event);
   logger.clear();
   return true;
 });
 
-ipcMain.handle('logs:export', async () => {
+ipcMain.handle('logs:export', async (event) => {
+  assertTrustedIpcSender(event);
   const options = {
     title: 'Export sanitized EasyToPrint Agent logs',
     defaultPath: `easytoprint-agent-logs-${new Date().toISOString().slice(0, 10)}.json`,
@@ -820,31 +979,91 @@ ipcMain.handle('logs:export', async () => {
   return { success: true, filePath: result.filePath };
 });
 
-ipcMain.handle('health:get-system-health', async () => {
+ipcMain.handle('health:get-system-health', async (event) => {
+  assertTrustedIpcSender(event);
   return systemHealthManager.getSystemHealth();
 });
 
-ipcMain.handle('health:run-cleanup', async () => {
+ipcMain.handle('health:run-cleanup', async (event) => {
+  assertTrustedIpcSender(event);
   return systemHealthManager.runStorageCleanup();
 });
 
-ipcMain.handle('window:copy-text', (_event, value: unknown) => {
+// P1-13: Real Signed Auto-Updater IPC Handlers
+ipcMain.handle('updater:get-state', (event) => {
+  assertTrustedIpcSender(event);
+  if (!autoUpdateService) {
+    return {
+      status: 'IDLE',
+      currentVersion: app.getVersion() || '1.4.2',
+      latestVersion: null,
+      channel: 'stable',
+      lastCheckedAt: null,
+      downloadProgress: 0,
+      downloadedFilePath: null,
+      releaseNotes: [],
+      errorMessage: null,
+      deferredReason: null,
+      verifiedSha512: false,
+      verifiedSignature: false,
+      feedUrl: 'https://api.easytoprint.app/api/agent/releases/latest'
+    };
+  }
+  return autoUpdateService.getState();
+});
+
+ipcMain.handle('updater:check', async (event) => {
+  assertTrustedIpcSender(event);
+  if (!autoUpdateService) {
+    throw new Error('Updater service is not initialized yet.');
+  }
+  return autoUpdateService.checkForUpdates();
+});
+
+ipcMain.handle('updater:download', async (event) => {
+  assertTrustedIpcSender(event);
+  if (!autoUpdateService) {
+    throw new Error('Updater service is not initialized yet.');
+  }
+  return autoUpdateService.downloadUpdate();
+});
+
+ipcMain.handle('updater:install', async (event) => {
+  assertTrustedIpcSender(event);
+  if (!autoUpdateService) {
+    throw new Error('Updater service is not initialized yet.');
+  }
+  return autoUpdateService.installUpdate({
+    onBeforeRestart: () => {
+      electronApp.isQuitting = true;
+      isQuitting = true;
+      shutdownBackgroundServices();
+      setTimeout(() => app.quit(), 400);
+    }
+  });
+});
+
+ipcMain.handle('window:copy-text', (event, value: unknown) => {
+  assertTrustedIpcSender(event);
   if (typeof value !== 'string' || value.length > 500) return false;
   clipboard.writeText(value);
   return true;
 });
-ipcMain.handle('window:open-external', async (_event, url: unknown) => {
-  if (typeof url !== 'string') throw new Error('Invalid external URL.');
+ipcMain.handle('window:open-external', async (event, url: unknown) => {
+  assertTrustedIpcSender(event);
+  if (typeof url !== 'string' || url.length > 2048) throw new Error('Invalid external URL.');
   const parsed = new URL(url);
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('Only HTTP(S) URLs are allowed.');
   await shell.openExternal(parsed.toString());
 });
 
-ipcMain.on('window:minimize-to-tray', () => {
+ipcMain.on('window:minimize-to-tray', (event) => {
+  assertTrustedIpcSender(event);
   mainWindow?.hide();
 });
 
-ipcMain.on('window:quit-app', () => {
+ipcMain.on('window:quit-app', (event) => {
+  assertTrustedIpcSender(event);
   electronApp.isQuitting = true;
   isQuitting = true;
   shutdownBackgroundServices();

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, Suspense, lazy } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../../lib/store';
 import { apiUrl } from '../../lib/apiConfig';
 import {
@@ -19,13 +19,8 @@ import {
   RefreshCw,
   ShieldCheck
 } from 'lucide-react';
-
-const CustomerHowItWorks = lazy(() =>
-  import('./CustomerHowItWorks').then((m) => ({ default: m.CustomerHowItWorks }))
-);
-const FaqAccordion = lazy(() =>
-  import('./FaqAccordion').then((m) => ({ default: m.FaqAccordion }))
-);
+import { CustomerHowItWorks } from './CustomerHowItWorks';
+import { FaqAccordion } from './FaqAccordion';
 
 export const LandingPage: React.FC = () => {
   const { navigate, plans, setIsQrScannerOpen } = useApp();
@@ -131,104 +126,103 @@ export const LandingPage: React.FC = () => {
         {/* ========================================================================= */}
         {/* SECTION 1: HERO SECTION                                                   */}
         {/* ========================================================================= */}
-        <section id="hero" className="pt-10 sm:pt-16 pb-16 sm:pb-24 overflow-hidden border-b border-[#E1E7E1]">
+        <section id="hero" className="pt-8 sm:pt-14 pb-14 sm:pb-24 overflow-hidden border-b border-[#E1E7E1]">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-8 items-center">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-8 items-center">
               {/* Left Column: Value Proposition & Copy */}
-              <div className="lg:col-span-7 space-y-6 text-left">
-                {/* Badge (Matching reference image green bordered pill with star) */}
-                <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white border border-[#00B32D] text-[#008F25] text-xs font-semibold tracking-wide shadow-2xs">
-                  <span className="text-[#00B32D] text-sm">★</span>
-                  <span>Smartest Print Shop Automation</span>
+              <div className="lg:col-span-7 space-y-5 sm:space-y-6 text-left">
+                {/* Brand Tagline Badge */}
+                <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border border-[#00851B] text-[#007A1F] text-xs font-semibold tracking-wide shadow-2xs">
+                  <span className="text-[#00851B] text-sm" aria-hidden="true">★</span>
+                  <span>QR Code Printing &amp; Print Shop Automation</span>
                 </div>
 
-                {/* Main Heading */}
-                <h1 className="text-3xl sm:text-4xl md:text-5xl lg:text-[54px] font-extrabold text-[#111111] leading-[1.12] tracking-tight text-balance">
-                  Run Your Xerox Shop on <span className="text-[#00B32D]">Autopilot.</span>
-                  <br />
-                  <span className="text-[#111111]">Save Time. Automate Printing. Grow More.</span>
+                {/* Single Semantic H1 */}
+                <h1 className="text-3xl sm:text-4xl md:text-5xl lg:text-[50px] font-extrabold text-[#111111] leading-[1.13] tracking-tight text-balance">
+                  EasyToPrint — <span className="text-[#00851B]">Smart Online Printing</span> &amp; Print Shop Automation
                 </h1>
 
-                {/* Subheading */}
-                <p className="text-base sm:text-lg text-[#646B65] max-w-2xl leading-relaxed text-balance">
-                  Manage print orders, automate printer workflows, accept online payments, and grow your printing business with one powerful platform.
+                {/* Value Proposition Copy */}
+                <p className="text-base sm:text-lg text-[#4B554D] max-w-2xl leading-relaxed">
+                  Simplify online document printing with QR code uploads, digital print queues, automatic PDF page counting, and instant UPI payments. Built for photocopy counters, Xerox shops, and print centres to automate multi-printer workflows from one Windows desktop agent.
                 </p>
 
-                {/* CTA Buttons */}
+                {/* CTA Buttons (48px mobile touch targets) */}
                 <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
                   {/* Customer Scan QR Button */}
                   <button
                     type="button"
                     onClick={() => setIsQrScannerOpen(true)}
-                    className="inline-flex items-center justify-center gap-2.5 px-6 py-3.5 rounded-xl bg-[#00A61C] hover:bg-[#008F25] text-white text-base font-semibold shadow-md shadow-[#00A61C]/25 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-2.5 min-h-[48px] px-6 py-3.5 rounded-xl bg-[#00851B] hover:bg-[#006F16] text-white text-base font-semibold shadow-md shadow-[#00851B]/25 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
                     title="Scan EasyToPrint Counter QR Code"
                   >
-                    <QrCode className="w-5 h-5 stroke-[2.2]" />
-                    <span>Scan QR</span>
+                    <QrCode className="w-5 h-5 stroke-[2.2]" aria-hidden="true" />
+                    <span>Scan QR to Print</span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => navigate('/auth/register')}
-                    className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-white hover:bg-[#F7F8F7] text-[#111111] border border-[#E1E7E1] text-base font-semibold active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shadow-2xs"
+                  <a
+                    href="/auth/register"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate('/auth/register');
+                    }}
+                    className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3.5 rounded-xl bg-white hover:bg-[#F7F8F7] text-[#111111] border border-[#CBD5CE] text-base font-semibold active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap shadow-2xs"
                   >
-                    <span>Get Started for Free</span>
-                    <ArrowRight className="w-5 h-5 stroke-[2.2]" />
-                  </button>
+                    <span>Start 7-Day Free Trial</span>
+                    <ArrowRight className="w-5 h-5 stroke-[2.2]" aria-hidden="true" />
+                  </a>
 
                   <button
                     type="button"
                     onClick={() => {
                       document.getElementById('how-it-works')?.scrollIntoView({ behavior: 'smooth' });
                     }}
-                    className="inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl bg-transparent hover:bg-slate-100/70 text-[#646B65] hover:text-[#111111] text-base font-medium active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3.5 rounded-xl bg-transparent hover:bg-slate-100/80 text-[#3F4841] hover:text-[#111111] text-base font-semibold active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
                   >
                     <span>See How It Works</span>
                   </button>
                 </div>
 
-
-
-                {/* 4 Feature Badges */}
-                <div className="pt-4 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {/* 4 Feature Highlights */}
+                <div className="pt-3 grid grid-cols-1 min-[380px]:grid-cols-2 sm:grid-cols-4 gap-2.5">
                   {[
-                    { label: 'No App Required', icon: <Smartphone className="w-4 h-4 text-[#00B32D]" /> },
-                    { label: 'Instant UPI Payments', icon: <CreditCard className="w-4 h-4 text-[#00B32D]" /> },
-                    { label: 'Automated Printing', icon: <Zap className="w-4 h-4 text-[#00B32D]" /> },
-                    { label: 'Desktop Compatible', icon: <Printer className="w-4 h-4 text-[#00B32D]" /> }
+                    { label: 'No App Required', icon: <Smartphone className="w-4 h-4 text-[#00851B]" aria-hidden="true" /> },
+                    { label: 'Instant UPI Checkout', icon: <CreditCard className="w-4 h-4 text-[#00851B]" aria-hidden="true" /> },
+                    { label: 'Automated Queues', icon: <Zap className="w-4 h-4 text-[#00851B]" aria-hidden="true" /> },
+                    { label: 'Windows Print Agent', icon: <Printer className="w-4 h-4 text-[#00851B]" aria-hidden="true" /> }
                   ].map((item, idx) => (
                     <div
                       key={idx}
-                      className="p-2.5 rounded-xl bg-white border border-[#E1E7E1] flex items-center gap-2 text-xs font-semibold text-[#111111] shadow-2xs"
+                      className="p-3 rounded-xl bg-white border border-[#E1E7E1] flex items-center gap-2 text-xs sm:text-[13px] font-semibold text-[#111111] shadow-2xs"
                     >
-                      <div className="p-1 rounded-md bg-[#E8F8EC] shrink-0">
+                      <div className="p-1.5 rounded-lg bg-[#E8F8EC] shrink-0">
                         {item.icon}
                       </div>
-                      <span className="truncate">{item.label}</span>
+                      <span className="leading-tight">{item.label}</span>
                     </div>
                   ))}
                 </div>
               </div>
 
               {/* Right Column: Hero Visual Product Showcase (Desktop only) */}
-              <div className="hidden lg:block lg:col-span-5 relative">
+              <div className="hidden lg:block lg:col-span-5 relative" aria-label="EasyToPrint Shop Console interface preview">
                 {/* Floating Status Indicator Badges */}
                 <div className="relative mx-auto max-w-lg lg:max-w-none">
                   {/* Floating Indicator 1: Agent Connected */}
                   <div
                     className="absolute -top-4 -left-3 sm:-left-6 z-20 px-3 py-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-[#E1E7E1] shadow-lg flex items-center gap-2 text-xs font-bold text-[#111111] etp-float-badge"
                   >
-                    <span className="w-2 h-2 rounded-full bg-[#00B32D] animate-ping" />
+                    <span className="w-2 h-2 rounded-full bg-[#00851B] animate-ping" aria-hidden="true" />
                     <span>Agent Connected</span>
                   </div>
 
                   {/* Floating Indicator 2: Payment Successful */}
                   <div
                     style={{ animationDelay: '0.5s' }}
-                    className="absolute top-1/4 -right-3 sm:-right-6 z-20 px-3.5 py-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-[#A7F3D0] shadow-lg flex items-center gap-2 text-xs font-bold text-[#008F25] etp-float-badge"
+                    className="absolute top-1/4 -right-3 sm:-right-6 z-20 px-3.5 py-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-[#A7F3D0] shadow-lg flex items-center gap-2 text-xs font-bold text-[#007A1F] etp-float-badge"
                   >
-                    <CheckCircle2 className="w-4 h-4 text-[#00B32D]" />
-                    <span>₹24.00 UPI Received</span>
+                    <CheckCircle2 className="w-4 h-4 text-[#00851B]" aria-hidden="true" />
+                    <span>UPI Confirmed</span>
                   </div>
 
                   {/* Floating Indicator 3: Printer Online */}
@@ -236,17 +230,17 @@ export const LandingPage: React.FC = () => {
                     style={{ animationDelay: '1s' }}
                     className="absolute -bottom-4 left-4 z-20 px-3 py-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-[#E1E7E1] shadow-lg flex items-center gap-2 text-xs font-bold text-[#111111] etp-float-badge"
                   >
-                    <Printer className="w-4 h-4 text-[#00B32D]" />
-                    <span>HP LaserJet Online</span>
+                    <Printer className="w-4 h-4 text-[#00851B]" aria-hidden="true" />
+                    <span>HP LaserJet Ready</span>
                   </div>
 
                   {/* Floating Indicator 4: Spooling Job */}
                   <div
                     style={{ animationDelay: '1.5s' }}
-                    className="absolute bottom-16 -right-2 sm:-right-4 z-20 px-3 py-1.5 rounded-xl bg-[#E8F8EC] border border-[#A7F3D0] shadow-lg flex items-center gap-2 text-xs font-bold text-[#008F25] etp-float-badge"
+                    className="absolute bottom-16 -right-2 sm:-right-4 z-20 px-3 py-1.5 rounded-xl bg-[#E8F8EC] border border-[#A7F3D0] shadow-lg flex items-center gap-2 text-xs font-bold text-[#007A1F] etp-float-badge"
                   >
-                    <RefreshCw className="w-3.5 h-3.5 text-[#00B32D] animate-spin" />
-                    <span>Auto-Spooling (8 pgs)</span>
+                    <RefreshCw className="w-3.5 h-3.5 text-[#00851B] animate-spin" aria-hidden="true" />
+                    <span>Auto-Spooling PDF</span>
                   </div>
 
                   {/* Main Desktop Showcase Frame */}
@@ -254,13 +248,13 @@ export const LandingPage: React.FC = () => {
                     {/* Window Titlebar */}
                     <div className="bg-[#F7F8F7] border-b border-[#E1E7E1] px-4 py-2.5 flex items-center justify-between">
                       <div className="flex items-center gap-2">
-                        <div className="w-3 h-3 rounded-full bg-rose-400/80" />
-                        <div className="w-3 h-3 rounded-full bg-amber-400/80" />
-                        <div className="w-3 h-3 rounded-full bg-emerald-400/80" />
-                        <span className="text-xs font-semibold text-[#646B65] ml-2">EasyToPrint Shop Console</span>
+                        <div className="w-3 h-3 rounded-full bg-rose-400/80" aria-hidden="true" />
+                        <div className="w-3 h-3 rounded-full bg-amber-400/80" aria-hidden="true" />
+                        <div className="w-3 h-3 rounded-full bg-emerald-400/80" aria-hidden="true" />
+                        <span className="text-xs font-semibold text-[#4B554D] ml-2">Shop Console Preview</span>
                       </div>
-                      <span className="text-[11px] font-mono font-bold text-[#008F25] bg-[#E8F8EC] px-2 py-0.5 rounded border border-[#A7F3D0]">
-                        LIVE CONNECTED
+                      <span className="text-[11px] font-mono font-bold text-[#007A1F] bg-[#E8F8EC] px-2 py-0.5 rounded border border-[#A7F3D0]">
+                        SAMPLE VIEW
                       </span>
                     </div>
 
@@ -344,94 +338,94 @@ export const LandingPage: React.FC = () => {
         </section>
 
         {/* ========================================================================= */}
-        {/* SECTION 2: KEY BENEFITS / PRODUCT HIGHLIGHTS                              */}
+        {/* SECTION 2: SMART PRINTING FEATURES                                        */}
         {/* ========================================================================= */}
-        <section id="platform" className="py-16 sm:py-24 border-b border-[#E1E7E1] bg-white scroll-mt-20">
+        <section id="platform" className="py-14 sm:py-22 border-b border-[#E1E7E1] bg-white scroll-mt-20">
           <div id="benefits" className="scroll-mt-20" />
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="text-center max-w-3xl mx-auto space-y-3 mb-14">
-              <span className="text-xs font-bold text-[#008F25] bg-[#E8F8EC] px-3 py-1 rounded-full border border-[#A7F3D0]">
-                Built for Printing Business Owners
+            <div className="text-center max-w-3xl mx-auto space-y-3 mb-12 sm:mb-14">
+              <span className="inline-block text-xs font-bold text-[#007A1F] bg-[#E8F8EC] px-3 py-1 rounded-full border border-[#A7F3D0]">
+                Built for Modern Print &amp; Xerox Counters
               </span>
               <h2 className="text-2xl sm:text-3xl md:text-4xl font-extrabold text-[#111111] tracking-tight">
-                Designed for Speed, Security &amp; Zero Counter Chaos
+                Smart Printing Features
               </h2>
-              <p className="text-sm sm:text-base text-[#646B65]">
-                EasyToPrint connects customer smartphones, your shop dashboard, Windows agent, and physical printers into a unified, touch-free ecosystem.
+              <p className="text-base text-[#4B554D] leading-relaxed">
+                EasyToPrint connects customer smartphones, your cloud print shop dashboard, and physical Windows printers into one automated document printing workflow—eliminating WhatsApp forwarding, USB drive delays, and manual payment chasing.
               </p>
             </div>
 
-            {/* 6-Column / 3-Column Benefits Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {/* Benefit 1 */}
-              <div className="p-5 rounded-2xl bg-[#F7F8F7] border border-[#E1E7E1] space-y-2 hover:border-[#A7F3D0] transition-colors">
-                <div className="w-10 h-10 rounded-xl bg-[#E8F8EC] text-[#00B32D] flex items-center justify-center font-bold">
-                  <ShieldCheck className="w-5 h-5 stroke-[2.2]" />
+            {/* 6-Feature Grid with readable 14-15px copy */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
+              {/* Feature 1 */}
+              <article className="p-5 sm:p-6 rounded-2xl bg-[#F7F8F7] border border-[#E1E7E1] space-y-2.5 hover:border-[#A7F3D0] transition-colors">
+                <div className="w-11 h-11 rounded-xl bg-[#E8F8EC] text-[#00851B] flex items-center justify-center font-bold">
+                  <ShieldCheck className="w-5 h-5 stroke-[2.2]" aria-hidden="true" />
                 </div>
-                <h3 className="text-base font-bold text-[#111111]">100% Data Privacy</h3>
-                <p className="text-xs text-[#646B65] leading-relaxed">
-                  Customer documents are strictly encrypted in transit via TLS 1.3 and automatically destroyed as soon as the print finishes. No pen drive viruses.
+                <h3 className="text-base sm:text-lg font-bold text-[#111111]">Encrypted Document Privacy</h3>
+                <p className="text-sm text-[#4B554D] leading-relaxed">
+                  Uploaded PDF and image files transfer over encrypted TLS connections and are automatically purged after printing finishes—keeping customer IDs, resumes, and exam admit cards off shop desktops and free from USB drive malware.
                 </p>
-              </div>
+              </article>
 
-              {/* Benefit 2 */}
-              <div className="p-5 rounded-2xl bg-[#F7F8F7] border border-[#E1E7E1] space-y-2 hover:border-[#A7F3D0] transition-colors">
-                <div className="w-10 h-10 rounded-xl bg-[#E8F8EC] text-[#00B32D] flex items-center justify-center font-bold">
-                  <CreditCard className="w-5 h-5 stroke-[2.2]" />
+              {/* Feature 2 */}
+              <article className="p-5 sm:p-6 rounded-2xl bg-[#F7F8F7] border border-[#E1E7E1] space-y-2.5 hover:border-[#A7F3D0] transition-colors">
+                <div className="w-11 h-11 rounded-xl bg-[#E8F8EC] text-[#00851B] flex items-center justify-center font-bold">
+                  <CreditCard className="w-5 h-5 stroke-[2.2]" aria-hidden="true" />
                 </div>
-                <h3 className="text-base font-bold text-[#111111]">Instant UPI Checkout</h3>
-                <p className="text-xs text-[#646B65] leading-relaxed">
-                  Zero payment chasing. Customers scan, choose print settings, and pay instantly via Google Pay, PhonePe, or Paytm before jobs reach the printer.
+                <h3 className="text-base sm:text-lg font-bold text-[#111111]">Instant Razorpay UPI Checkout</h3>
+                <p className="text-sm text-[#4B554D] leading-relaxed">
+                  Customers pay exact per-page totals upfront via Google Pay, PhonePe, Paytm, BHIM UPI, or cards before a document enters the active print queue—removing unpaid prints and loose-change bottlenecks at peak hours.
                 </p>
-              </div>
+              </article>
 
-              {/* Benefit 3 */}
-              <div className="p-5 rounded-2xl bg-[#F7F8F7] border border-[#E1E7E1] space-y-2 hover:border-[#A7F3D0] transition-colors">
-                <div className="w-10 h-10 rounded-xl bg-[#E8F8EC] text-[#00B32D] flex items-center justify-center font-bold">
-                  <Printer className="w-5 h-5 stroke-[2.2]" />
+              {/* Feature 3 */}
+              <article className="p-5 sm:p-6 rounded-2xl bg-[#F7F8F7] border border-[#E1E7E1] space-y-2.5 hover:border-[#A7F3D0] transition-colors">
+                <div className="w-11 h-11 rounded-xl bg-[#E8F8EC] text-[#00851B] flex items-center justify-center font-bold">
+                  <Printer className="w-5 h-5 stroke-[2.2]" aria-hidden="true" />
                 </div>
-                <h3 className="text-base font-bold text-[#111111]">Broad Printer Compatibility</h3>
-                <p className="text-xs text-[#646B65] leading-relaxed">
-                  Compatible with your existing office and counter printers—HP, Canon, Epson, Brother, Ricoh—without purchasing expensive new hardware.
+                <h3 className="text-base sm:text-lg font-bold text-[#111111]">Works With Existing Windows Printers</h3>
+                <p className="text-sm text-[#4B554D] leading-relaxed">
+                  Connect your current USB or local network printers—including HP, Canon, Epson, Brother, Ricoh, Kyocera, and Konica Minolta—through the native Windows Print Spooler without buying proprietary kiosk hardware.
                 </p>
-              </div>
+              </article>
 
-              {/* Benefit 4 */}
-              <div className="p-5 rounded-2xl bg-[#F7F8F7] border border-[#E1E7E1] space-y-2 hover:border-[#A7F3D0] transition-colors">
-                <div className="w-10 h-10 rounded-xl bg-[#E8F8EC] text-[#00B32D] flex items-center justify-center font-bold">
-                  <Zap className="w-5 h-5 stroke-[2.2]" />
+              {/* Feature 4 */}
+              <article className="p-5 sm:p-6 rounded-2xl bg-[#F7F8F7] border border-[#E1E7E1] space-y-2.5 hover:border-[#A7F3D0] transition-colors">
+                <div className="w-11 h-11 rounded-xl bg-[#E8F8EC] text-[#00851B] flex items-center justify-center font-bold">
+                  <Zap className="w-5 h-5 stroke-[2.2]" aria-hidden="true" />
                 </div>
-                <h3 className="text-base font-bold text-[#111111]">Superfast Print Processing</h3>
-                <p className="text-xs text-[#646B65] leading-relaxed">
-                  Lightning-fast cloud queue processing. Paid jobs dispatch to your Windows spooler within seconds, eliminating long counter wait times.
+                <h3 className="text-base sm:text-lg font-bold text-[#111111]">Digital Print Queue Automation</h3>
+                <p className="text-sm text-[#4B554D] leading-relaxed">
+                  Verified paid print jobs stream automatically to your Windows Desktop Agent within seconds. Pause, resume, retry, or inspect every queued document across single or multi-printer counters from one screen.
                 </p>
-              </div>
+              </article>
 
-              {/* Benefit 5 */}
-              <div className="p-5 rounded-2xl bg-[#F7F8F7] border border-[#E1E7E1] space-y-2 hover:border-[#A7F3D0] transition-colors">
-                <div className="w-10 h-10 rounded-xl bg-[#E8F8EC] text-[#00B32D] flex items-center justify-center font-bold">
-                  <Smartphone className="w-5 h-5 stroke-[2.2]" />
+              {/* Feature 5 */}
+              <article className="p-5 sm:p-6 rounded-2xl bg-[#F7F8F7] border border-[#E1E7E1] space-y-2.5 hover:border-[#A7F3D0] transition-colors">
+                <div className="w-11 h-11 rounded-xl bg-[#E8F8EC] text-[#00851B] flex items-center justify-center font-bold">
+                  <Smartphone className="w-5 h-5 stroke-[2.2]" aria-hidden="true" />
                 </div>
-                <h3 className="text-base font-bold text-[#111111]">Touch-Free Experience</h3>
-                <p className="text-xs text-[#646B65] leading-relaxed">
-                  Customers manage file selection and payment on their own devices. Counter staff simply hand over the finished printed documents.
+                <h3 className="text-base sm:text-lg font-bold text-[#111111]">Zero-App QR Self-Service</h3>
+                <p className="text-sm text-[#4B554D] leading-relaxed">
+                  Walk-in customers scan your shop counter QR standee using their phone camera and complete PDF or image uploads directly in Chrome or Safari—no mobile app installation or customer account creation required.
                 </p>
-              </div>
+              </article>
 
-              {/* Benefit 6 */}
-              <div className="p-5 rounded-2xl bg-[#F7F8F7] border border-[#E1E7E1] space-y-2 hover:border-[#A7F3D0] transition-colors">
-                <div className="w-10 h-10 rounded-xl bg-[#E8F8EC] text-[#00B32D] flex items-center justify-center font-bold">
-                  <Layers className="w-5 h-5 stroke-[2.2]" />
+              {/* Feature 6 */}
+              <article className="p-5 sm:p-6 rounded-2xl bg-[#F7F8F7] border border-[#E1E7E1] space-y-2.5 hover:border-[#A7F3D0] transition-colors">
+                <div className="w-11 h-11 rounded-xl bg-[#E8F8EC] text-[#00851B] flex items-center justify-center font-bold">
+                  <Layers className="w-5 h-5 stroke-[2.2]" aria-hidden="true" />
                 </div>
-                <h3 className="text-base font-bold text-[#111111]">Automated Print Workflow</h3>
-                <p className="text-xs text-[#646B65] leading-relaxed">
-                  Automatic page counting, color / B&amp;W auto-routing, and paper size validation without manual driver dialog tweaking.
+                <h3 className="text-base sm:text-lg font-bold text-[#111111]">Automatic Page Counting &amp; Smart Routing</h3>
+                <p className="text-sm text-[#4B554D] leading-relaxed">
+                  EasyToPrint detects exact PDF page counts, renders live print previews, applies your shop's INR rate card for B&amp;W, Color, A4, Legal, and duplex options, and routes each job to a compatible printer automatically.
                 </p>
-              </div>
+              </article>
             </div>
 
             {/* Reference-Styled Single Green Ticker Ribbon Banner */}
-            <div className="mt-16 overflow-hidden rounded-2xl bg-[#00B32D] shadow-md shadow-emerald-600/20 py-3.5 sm:py-4">
+            <div className="mt-14 overflow-hidden rounded-2xl bg-[#00851B] shadow-md shadow-emerald-700/20 py-3.5 sm:py-4" aria-hidden="true">
               <div className="relative flex overflow-x-hidden">
                 <div className="animate-marquee whitespace-nowrap flex items-center gap-7 sm:gap-9 text-xs sm:text-sm md:text-[15px] font-bold text-white tracking-wide">
                   <span>Smart Printing</span>
@@ -479,48 +473,38 @@ export const LandingPage: React.FC = () => {
         {/* ========================================================================= */}
         {/* SECTION 3: HOW EASYTOPRINT WORKS (CUSTOMER + SHOP OWNER FLOWS)            */}
         {/* ========================================================================= */}
-        <section id="how-it-works" className="py-16 sm:py-24 border-b border-[#E1E7E1] bg-[#F7F8F7]">
+        <section id="how-it-works" className="py-14 sm:py-22 border-b border-[#E1E7E1] bg-[#F7F8F7]">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="text-center max-w-3xl mx-auto space-y-3 mb-14">
-              <span className="text-xs font-bold text-[#008F25] bg-[#E8F8EC] px-3 py-1 rounded-full border border-[#A7F3D0]">
-                How EasyToPrint Works
+            <div className="text-center max-w-3xl mx-auto space-y-3 mb-12 sm:mb-14">
+              <span className="inline-block text-xs font-bold text-[#007A1F] bg-[#E8F8EC] px-3 py-1 rounded-full border border-[#A7F3D0]">
+                End-to-End Printing Workflow
               </span>
               <h2 className="text-2xl sm:text-3xl md:text-4xl font-extrabold text-[#111111] tracking-tight text-balance">
-                Simple for Customers. Automated for Print Shops.
+                How EasyToPrint Works
               </h2>
-              <p className="text-sm sm:text-base text-[#646B65]">
-                Customers scan, upload, customize, and pay in seconds — while shop owners automate printing with a quick 10-minute setup.
+              <p className="text-base text-[#4B554D] leading-relaxed">
+                Customers scan your counter QR code, upload PDF or image documents, customize print settings, and pay via UPI in seconds—while shop owners automate multi-printer queues with a quick Windows desktop setup.
               </p>
             </div>
 
-            {/* Customer Side: 4 Visual Green Cards with Mobile Screens (Lazy-loaded below-the-fold) */}
-            <Suspense
-              fallback={
-                <div className="min-h-[620px] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-                  {[0, 1, 2, 3].map((n) => (
-                    <div key={n} className="rounded-2xl bg-[#009E22]/15 border border-[#CBEBD0] h-[560px]" />
-                  ))}
-                </div>
-              }
-            >
-              <CustomerHowItWorks
-                onOpenQrScanner={() => setIsQrScannerOpen(true)}
-                onFindShop={() => setIsQrScannerOpen(true)}
-              />
-            </Suspense>
+            {/* Customer Side: 4 Visual Green Cards with Mobile Screens (Eagerly rendered for zero CLS & instant SEO) */}
+            <CustomerHowItWorks
+              onOpenQrScanner={() => setIsQrScannerOpen(true)}
+              onFindShop={() => setIsQrScannerOpen(true)}
+            />
 
             {/* Shop Owner Side: 4 Connected Setup Step Cards */}
-            <div className="mt-16 pt-14 border-t border-[#E1E7E1]">
+            <div className="mt-14 pt-12 border-t border-[#E1E7E1]">
               <div className="mb-8 space-y-1.5 text-left">
-                <p className="text-xs font-bold uppercase tracking-wider text-[#008F25]">
-                  For Print Shop Owners · Quick 10-Minute Setup
+                <p className="text-xs font-bold uppercase tracking-wider text-[#007A1F]">
+                  For Print Shop Owners · Quick Counter Setup
                 </p>
                 <h3 className="text-xl sm:text-2xl font-extrabold text-[#111111] tracking-tight">
                   Get Your Printing Shop Running in 4 Simple Steps
                 </h3>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 relative">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 sm:gap-6 relative">
               {/* Step 1 */}
               <div className="p-6 rounded-2xl bg-white border border-[#E1E7E1] shadow-xs flex flex-col justify-between space-y-4 hover:border-[#A7F3D0] transition-colors relative group">
                 <div className="space-y-3">
@@ -630,24 +614,49 @@ export const LandingPage: React.FC = () => {
         </section>
 
         {/* ========================================================================= */}
-        {/* SECTION 4: CUSTOMER EXPERIENCE                                            */}
+        {/* SECTION 4: CUSTOMER PRINTING PROCESS                                      */}
         {/* ========================================================================= */}
-        <section id="features" className="py-16 sm:py-24 border-b border-[#E1E7E1] bg-white">
+        <section id="features" className="py-14 sm:py-22 border-b border-[#E1E7E1] bg-white">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="text-center max-w-3xl mx-auto space-y-3 mb-16">
-              <span className="text-xs font-bold text-[#008F25] bg-[#E8F8EC] px-3 py-1 rounded-full border border-[#A7F3D0]">
-                Frictionless Ordering
+            <div className="text-center max-w-3xl mx-auto space-y-3 mb-12 sm:mb-14">
+              <span className="inline-block text-xs font-bold text-[#007A1F] bg-[#E8F8EC] px-3 py-1 rounded-full border border-[#A7F3D0]">
+                Fast Walk-In Document Printing
               </span>
               <h2 className="text-2xl sm:text-3xl md:text-4xl font-extrabold text-[#111111] tracking-tight">
-                Printing Made Smarter with EasyToPrint
+                Print Documents in Three Simple Steps
               </h2>
-              <p className="text-sm sm:text-base text-[#646B65]">
-                Give your customers a faster, easier and more convenient way to print documents without standing in long queues or sharing sensitive files over WhatsApp.
+              <p className="text-base text-[#4B554D] leading-relaxed">
+                Give walk-in customers a private, faster way to print PDF and image files straight from their smartphones—without forwarding personal documents on WhatsApp, carrying USB drives, or waiting in crowded counter lines.
               </p>
             </div>
 
-            {/* 6 Features in a Clean Modern 3x2 Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {/* Core 3-Step Summary Strip */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-10">
+              <div className="p-5 sm:p-6 rounded-2xl bg-[#E8F8EC]/60 border border-[#A7F3D0] space-y-2">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-[#007A1F]">Step 01 · Upload</span>
+                <h3 className="text-lg font-bold text-[#111111]">Scan Shop QR &amp; Upload Files</h3>
+                <p className="text-sm text-[#4B554D] leading-relaxed">
+                  Point any smartphone camera at the shop's EasyToPrint QR standee to open the counter upload portal and pick PDF, JPG, or PNG documents instantly.
+                </p>
+              </div>
+              <div className="p-5 sm:p-6 rounded-2xl bg-[#E8F8EC]/60 border border-[#A7F3D0] space-y-2">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-[#007A1F]">Step 02 · Customize</span>
+                <h3 className="text-lg font-bold text-[#111111]">Preview &amp; Select Print Settings</h3>
+                <p className="text-sm text-[#4B554D] leading-relaxed">
+                  Inspect live page previews and choose Black &amp; White or Color, A4 or Legal paper, single or double-sided layout, custom page ranges, and exact copy count.
+                </p>
+              </div>
+              <div className="p-5 sm:p-6 rounded-2xl bg-[#E8F8EC]/60 border border-[#A7F3D0] space-y-2">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-[#007A1F]">Step 03 · Pay &amp; Collect</span>
+                <h3 className="text-lg font-bold text-[#111111]">Pay via UPI &amp; Track Live Status</h3>
+                <p className="text-sm text-[#4B554D] leading-relaxed">
+                  Complete secure Razorpay UPI or card payment. Your job enters the digital print queue automatically and notifies you when finished prints are ready for pickup.
+                </p>
+              </div>
+            </div>
+
+            {/* 6 Detailed Capabilities in a Clean Responsive 3x2 Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
               {/* Feature 1 */}
               <div className="p-6 rounded-2xl bg-[#F7F8F7] border border-[#E1E7E1] space-y-4 hover:border-[#A7F3D0] transition-all">
                 <div className="w-12 h-12 rounded-xl bg-[#E8F8EC] text-[#00B32D] flex items-center justify-center font-bold">
@@ -770,24 +779,24 @@ export const LandingPage: React.FC = () => {
         </section>
 
         {/* ========================================================================= */}
-        {/* SECTION 5: EASYTOPRINT AGENT / DESKTOP MANAGEMENT                        */}
+        {/* SECTION 5: SIMPLIFY YOUR PRINT SHOP OPERATIONS (DESKTOP PRINT AGENT)      */}
         {/* ========================================================================= */}
-        <section id="desktop-agent" className="py-16 sm:py-24 border-b border-[#E1E7E1] bg-[#F7F8F7]">
+        <section id="desktop-agent" className="py-14 sm:py-22 border-b border-[#E1E7E1] bg-[#F7F8F7]">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
               {/* Left Column: Key Features List */}
               <div className="lg:col-span-5 space-y-6">
-                <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#E8F8EC] border border-[#A7F3D0] text-[#008F25] text-xs font-bold">
-                  <Laptop className="w-3.5 h-3.5 text-[#00B32D]" />
-                  <span>Native Windows x64 Spooler Engine</span>
+                <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#E8F8EC] border border-[#A7F3D0] text-[#007A1F] text-xs font-bold">
+                  <Laptop className="w-3.5 h-3.5 text-[#00851B]" aria-hidden="true" />
+                  <span>Native Windows Print Spooler Engine</span>
                 </div>
 
                 <div className="space-y-3">
                   <h2 className="text-2xl sm:text-3xl md:text-4xl font-extrabold text-[#111111] tracking-tight">
-                    Meet Your Smart Printing Assistant
+                    Simplify Your Print Shop Operations
                   </h2>
-                  <p className="text-sm sm:text-base text-[#646B65] leading-relaxed">
-                    Take complete control of your shop's printing operations with the EasyToPrint Windows Agent. Runs quietly in your system tray and manages hardware queues effortlessly.
+                  <p className="text-base text-[#4B554D] leading-relaxed">
+                    Run high-volume print queues effortlessly with the EasyToPrint Windows Desktop Print Agent. Manage connected laser and color printers, monitor real-time hardware readiness, and dispatch verified paid jobs automatically without repetitive print dialogs.
                   </p>
                 </div>
 
@@ -795,52 +804,52 @@ export const LandingPage: React.FC = () => {
                   {[
                     {
                       title: 'Multiple Printer Management',
-                      desc: 'Connect and manage multiple physical printers from one desktop application.'
+                      desc: 'Connect and manage multiple USB or network printers simultaneously from one Windows PC.'
                     },
                     {
-                      title: 'Live Printer Status',
-                      desc: 'Monitor printer connectivity and paper availability in real time.'
+                      title: 'Live Printer Status Monitoring',
+                      desc: 'Monitor printer online status, spooler state, and tray availability in real time.'
                     },
                     {
-                      title: 'Smart Print Queue',
-                      desc: 'View, manage, pause, and resume print jobs from a centralized queue.'
+                      title: 'Centralized Digital Print Queue',
+                      desc: 'View, pause, resume, or retry print jobs per printer with clear queue visibility.'
                     },
                     {
                       title: 'Automatic Job Processing',
-                      desc: 'Process eligible customer print orders automatically after payment confirmation.'
+                      desc: 'Dispatch paid customer PDF and image orders automatically after payment confirmation.'
                     },
                     {
                       title: 'Printer Capability Detection',
-                      desc: 'Detect supported paper sizes, color modes and driver capabilities automatically.'
+                      desc: 'Sync supported paper sizes, color modes, and duplex capabilities to your customer portal.'
                     },
                     {
-                      title: 'Desktop-Based Control',
-                      desc: 'Manage your entire counter printing workflow directly from your Windows computer.'
+                      title: 'Secure Desktop-Based Control',
+                      desc: 'Protect shop credentials with Windows DPAPI encryption while keeping counter staff in control.'
                     }
                   ].map((feat, idx) => (
                     <div key={idx} className="flex items-start gap-3">
-                      <div className="w-5 h-5 rounded-full bg-[#E8F8EC] text-[#00B32D] flex items-center justify-center shrink-0 mt-0.5">
-                        <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                      <div className="w-6 h-6 rounded-full bg-[#E8F8EC] text-[#00851B] flex items-center justify-center shrink-0 mt-0.5">
+                        <Check className="w-3.5 h-3.5 stroke-[2.5]" aria-hidden="true" />
                       </div>
                       <div>
-                        <h3 className="text-sm font-bold text-[#111111]">{feat.title}</h3>
-                        <p className="text-xs text-[#646B65] mt-0.5">{feat.desc}</p>
+                        <h3 className="text-sm sm:text-base font-bold text-[#111111]">{feat.title}</h3>
+                        <p className="text-sm text-[#4B554D] mt-0.5 leading-relaxed">{feat.desc}</p>
                       </div>
                     </div>
                   ))}
                 </div>
 
-                <div className="pt-4 flex flex-wrap items-center gap-3">
+                <div className="pt-4 flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3">
                   <a
                     href="/print-agent-software"
                     onClick={(e) => {
                       e.preventDefault();
                       navigate('/print-agent-software');
                     }}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white border border-[#E1E7E1] hover:border-[#00B32D] text-xs font-bold text-[#111111] hover:text-[#00B32D] shadow-2xs transition-all cursor-pointer"
+                    className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-white border border-[#CBD5CE] hover:border-[#00851B] text-sm font-bold text-[#111111] hover:text-[#007A1F] shadow-2xs transition-all cursor-pointer"
                   >
-                    <span>Explore Windows Print Agent Software</span>
-                    <ArrowRight className="w-4 h-4 text-[#00B32D]" />
+                    <span>Explore Windows Print Agent</span>
+                    <ArrowRight className="w-4 h-4 text-[#00851B]" aria-hidden="true" />
                   </a>
                   <a
                     href="/features"
@@ -848,7 +857,7 @@ export const LandingPage: React.FC = () => {
                       e.preventDefault();
                       navigate('/features');
                     }}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#E8F8EC] text-xs font-bold text-[#008F25] hover:bg-[#A7F3D0]/50 transition-all cursor-pointer"
+                    className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-[#E8F8EC] text-sm font-bold text-[#007A1F] hover:bg-[#A7F3D0]/50 transition-all cursor-pointer"
                   >
                     <span>View All Platform Features</span>
                   </a>
@@ -1061,29 +1070,29 @@ export const LandingPage: React.FC = () => {
         {/* ========================================================================= */}
         {/* SECTION 7: PRICING PLANS                                                  */}
         {/* ========================================================================= */}
-        <section id="pricing" className="py-16 sm:py-24 border-b border-[#E1E7E1] bg-[#F7F8F7]">
+        <section id="pricing" className="py-14 sm:py-22 border-b border-[#E1E7E1] bg-[#F7F8F7]">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="text-center max-w-3xl mx-auto space-y-3 mb-10">
-              <span className="text-xs font-bold text-[#008F25] bg-[#E8F8EC] px-3 py-1 rounded-full border border-[#A7F3D0]">
+              <span className="inline-block text-xs font-bold text-[#007A1F] bg-[#E8F8EC] px-3 py-1 rounded-full border border-[#A7F3D0]">
                 Transparent Pricing
               </span>
               <h2 className="text-2xl sm:text-3xl md:text-4xl font-extrabold text-[#111111] tracking-tight">
-                Simple Plans. Smarter Printing.
+                Transparent Print Shop Pricing Plans
               </h2>
-              <p className="text-sm sm:text-base text-[#646B65]">
-                Choose a plan that fits your printing business. Start small and upgrade as your business grows.
+              <p className="text-base text-[#4B554D] leading-relaxed">
+                Choose a plan built for your counter volume and printer fleet. Start with a 7-day free trial on Starter and scale as your printing orders grow.
               </p>
 
-              {/* Monthly / Yearly Billing Toggle */}
+              {/* Monthly / Yearly Billing Toggle (44px touch targets) */}
               <div className="pt-4 flex items-center justify-center">
-                <div className="p-1 rounded-xl bg-white border border-[#E1E7E1] inline-flex items-center gap-1 shadow-2xs">
+                <div className="p-1 rounded-xl bg-white border border-[#E1E7E1] inline-flex flex-wrap justify-center items-center gap-1 shadow-2xs">
                   <button
                     type="button"
                     onClick={() => setBillingPeriod('MONTHLY')}
-                    className={`px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    className={`min-h-[44px] px-4 py-2 rounded-lg text-sm font-bold transition-all cursor-pointer ${
                       billingPeriod === 'MONTHLY'
-                        ? 'bg-[#00B32D] text-white shadow-xs'
-                        : 'text-[#646B65] hover:text-[#111111]'
+                        ? 'bg-[#00851B] text-white shadow-xs'
+                        : 'text-[#4B554D] hover:text-[#111111]'
                     }`}
                   >
                     Monthly Billing
@@ -1091,14 +1100,14 @@ export const LandingPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setBillingPeriod('YEARLY')}
-                    className={`px-4 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                    className={`min-h-[44px] px-4 py-2 rounded-lg text-sm font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
                       billingPeriod === 'YEARLY'
-                        ? 'bg-[#00B32D] text-white shadow-xs'
-                        : 'text-[#646B65] hover:text-[#111111]'
+                        ? 'bg-[#00851B] text-white shadow-xs'
+                        : 'text-[#4B554D] hover:text-[#111111]'
                     }`}
                   >
                     <span>Yearly Billing</span>
-                    <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-[#E8F8EC] text-[#008F25]">
+                    <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-[#E8F8EC] text-[#007A1F]">
                       Save 17%
                     </span>
                   </button>
@@ -1106,8 +1115,8 @@ export const LandingPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Pricing Cards Flex Row on Laptop/Desktop */}
-            <div className="flex flex-col md:flex-row md:flex-nowrap items-stretch justify-center gap-5 lg:gap-6 max-w-7xl mx-auto">
+            {/* Pricing Cards Responsive Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-3 items-stretch gap-6 max-w-7xl mx-auto">
               {displayPlans.map((plan: any, idx: number) => {
                 const isRec = plan.isRecommended || plan.isPopular || idx === 1;
                 const price = billingPeriod === 'YEARLY' ? plan.priceYearly : plan.priceMonthly;
@@ -1116,34 +1125,34 @@ export const LandingPage: React.FC = () => {
                 return (
                   <div
                     key={plan.id || idx}
-                    className={`flex-1 min-w-0 rounded-3xl p-6 lg:p-7 flex flex-col justify-between transition-all bg-white border ${
+                    className={`min-w-0 rounded-3xl p-6 lg:p-7 flex flex-col justify-between transition-all bg-white border ${
                       isRec
-                        ? 'border-2 border-[#00B32D] shadow-xl shadow-emerald-500/10 relative md:scale-[1.02]'
+                        ? 'border-2 border-[#00851B] shadow-xl shadow-emerald-600/10 relative md:scale-[1.02]'
                         : 'border-[#E1E7E1] shadow-xs hover:border-[#A7F3D0]'
                     }`}
                   >
                     {isRec && (
-                      <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-[#00B32D] text-white text-[11px] font-bold uppercase tracking-wider shadow-sm">
-                        Most Popular for Xerox Shops
+                      <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-3.5 py-1 rounded-full bg-[#00851B] text-white text-xs font-bold uppercase tracking-wider shadow-sm whitespace-nowrap">
+                        Most Popular
                       </div>
                     )}
 
                     <div className="space-y-6">
                       <div>
                         <h3 className="text-xl font-bold text-[#111111]">{plan.name}</h3>
-                        <p className="text-xs text-[#646B65] mt-1 min-h-[32px]">{plan.tagline}</p>
+                        <p className="text-sm text-[#4B554D] mt-1 min-h-[40px] leading-relaxed">{plan.tagline}</p>
                       </div>
 
                       {/* Pricing Value */}
                       <div className="border-b border-[#E1E7E1] pb-5">
-                        <div className="flex items-baseline gap-1">
+                        <div className="flex items-baseline gap-1.5">
                           <span className="text-3xl sm:text-4xl font-extrabold text-[#111111] tabular-nums">
                             ₹{billingPeriod === 'YEARLY' ? perMonthEquiv : price}
                           </span>
-                          <span className="text-xs text-[#646B65] font-semibold">/ month</span>
+                          <span className="text-sm text-[#4B554D] font-semibold">/ month</span>
                         </div>
                         {billingPeriod === 'YEARLY' && (
-                          <span className="text-[11px] text-[#008F25] font-bold block mt-1">
+                          <span className="text-xs text-[#007A1F] font-bold block mt-1">
                             Billed annually at ₹{plan.priceYearly}
                           </span>
                         )}
@@ -1155,15 +1164,15 @@ export const LandingPage: React.FC = () => {
                           Included Features:
                         </span>
                         {(plan.features || []).map((feat: string, fIdx: number) => (
-                          <div key={fIdx} className="flex items-start gap-2.5 text-xs text-[#111111]">
-                            <Check className="w-4 h-4 text-[#00B32D] shrink-0 mt-0.5 stroke-[2.2]" />
+                          <div key={fIdx} className="flex items-start gap-2.5 text-sm text-[#111111]">
+                            <Check className="w-4 h-4 text-[#00851B] shrink-0 mt-1 stroke-[2.2]" aria-hidden="true" />
                             <span>{feat}</span>
                           </div>
                         ))}
                       </div>
                     </div>
 
-                    {/* CTA Button */}
+                    {/* CTA Button (48px touch target) */}
                     <div className="pt-8">
                       <a
                         href="/auth/register"
@@ -1171,10 +1180,10 @@ export const LandingPage: React.FC = () => {
                           e.preventDefault();
                           navigate('/auth/register');
                         }}
-                        className={`w-full py-3 rounded-xl text-sm font-bold transition-all cursor-pointer shadow-xs block text-center ${
+                        className={`w-full min-h-[48px] py-3 px-4 rounded-xl text-sm font-bold transition-all cursor-pointer shadow-xs flex items-center justify-center text-center ${
                           isRec
-                            ? 'bg-[#00B32D] hover:bg-[#008F25] text-white shadow-emerald-500/20'
-                            : 'bg-[#F7F8F7] hover:bg-[#E1E7E1] text-[#111111] border border-[#E1E7E1]'
+                            ? 'bg-[#00851B] hover:bg-[#006F16] text-white shadow-emerald-600/20'
+                            : 'bg-[#F7F8F7] hover:bg-[#E1E7E1] text-[#111111] border border-[#CBD5CE]'
                         }`}
                       >
                         Get Started
@@ -1387,12 +1396,47 @@ export const LandingPage: React.FC = () => {
         </section>
 
         {/* ========================================================================= */}
-        {/* SECTION 8: INTERACTIVE FAQ ACCORDION (Lazy-loaded below-the-fold)         */}
+        {/* SECTION 8: INTERACTIVE FAQ ACCORDION (Eagerly rendered for SEO & zero CLS)*/}
         {/* ========================================================================= */}
-        <Suspense fallback={<div id="faq" className="min-h-[640px] border-b border-[#E1E7E1] bg-white" />}>
-          <FaqAccordion />
-        </Suspense>
+        <FaqAccordion />
 
+        {/* ========================================================================= */}
+        {/* SECTION 9: FINAL CALL TO ACTION                                           */}
+        {/* ========================================================================= */}
+        <section id="get-started" className="py-14 sm:py-20 bg-[#111111] text-white">
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 text-center space-y-6">
+            <span className="inline-block px-3.5 py-1 rounded-full bg-[#00851B]/25 border border-[#00B32D]/50 text-[#7CF29B] text-xs font-bold uppercase tracking-wider">
+              Ready in Minutes
+            </span>
+            <h2 className="text-2xl sm:text-3xl md:text-4xl font-extrabold text-white tracking-tight text-balance">
+              Start Automating Your Print Shop Today
+            </h2>
+            <p className="text-base text-slate-300 max-w-2xl mx-auto leading-relaxed">
+              Generate your counter QR standee, connect your Windows printers, and accept self-service PDF and image print orders with instant UPI payments—starting with a 7-day free trial on the Starter plan.
+            </p>
+            <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3">
+              <a
+                href="/auth/register"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate('/auth/register');
+                }}
+                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-7 py-3.5 rounded-xl bg-[#00851B] hover:bg-[#009920] text-white text-base font-bold shadow-lg shadow-[#00851B]/30 transition-all cursor-pointer"
+              >
+                <span>Register Your Print Shop</span>
+                <ArrowRight className="w-5 h-5" aria-hidden="true" />
+              </a>
+              <button
+                type="button"
+                onClick={() => setIsQrScannerOpen(true)}
+                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-white text-base font-semibold transition-all cursor-pointer"
+              >
+                <QrCode className="w-5 h-5" aria-hidden="true" />
+                <span>Try Customer QR Scanner</span>
+              </button>
+            </div>
+          </div>
+        </section>
 
       </div>
     </div>

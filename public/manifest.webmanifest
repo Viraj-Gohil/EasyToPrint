@@ -1,0 +1,27 @@
+{
+  "name": "EasyToPrint — Smart Online Printing & Print Shop Automation",
+  "short_name": "EasyToPrint",
+  "description": "EasyToPrint simplifies document printing with QR code uploads, digital print queues, and print shop management tools.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#FFFFFF",
+  "theme_color": "#00B52D",
+  "lang": "en-IN",
+  "categories": ["business", "productivity", "utilities"],
+  "icons": [
+    {
+      "src": "/assets/easytoprint-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/easytoprint-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

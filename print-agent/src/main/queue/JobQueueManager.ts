@@ -92,6 +92,29 @@ export class JobQueueManager {
     return Array.from(this.printerProcessing.values()).some((v) => v) || this.activeJobs.size > 0;
   }
 
+  /**
+   * P1-13: Returns true while any printer is actively downloading, spooling, or printing a job,
+   * allowing the auto-updater to defer restarts without interrupting physical paper output.
+   */
+  public hasActivePrintJobs(): boolean {
+    if (Array.from(this.printerProcessing.values()).some((v) => v)) {
+      return true;
+    }
+    if (this.physicalDeviceProcessing.size > 0) {
+      return true;
+    }
+    for (const job of this.activeJobs.values()) {
+      if (
+        job.printStatus === 'DOWNLOADING' ||
+        job.printStatus === 'PRINTING' ||
+        job.printStatus === 'SUBMITTED_TO_SPOOLER'
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public pausePrinterQueue(printerName: string): boolean {
     const name = printerName.trim();
     this.printerPaused.set(name, true);
@@ -620,6 +643,9 @@ export class JobQueueManager {
 
       const config = localVault.getConfig();
       let pagesPrinted = 0;
+      let anyNeedsConfirmation = false;
+      let anyStillSpooling = false;
+      let reconciliationNote: string | undefined;
 
       for (let i = 0; i < job.files.length; i++) {
         const file = job.files[i];
@@ -634,34 +660,108 @@ export class JobQueueManager {
           job.spoolerJobId = spoolResult.spoolerJobId;
         }
 
-        if (!spoolResult.success && !spoolResult.submitted) {
+        if (!spoolResult.submitted) {
           throw new Error(spoolResult.error || `Windows spooler rejected ${file.fileName}.`);
         }
-        pagesPrinted += file.pageCount * file.copies;
+
+        const outcome = spoolResult.spoolerOutcome;
+        if (outcome === 'FAILED') {
+          throw new Error(
+            spoolResult.error ||
+            spoolResult.spoolerEvidence ||
+            `Windows Print Spooler reported an error while printing ${file.fileName}.`
+          );
+        }
+
+        if (outcome === 'NEEDS_CONFIRMATION' || outcome === 'UNKNOWN') {
+          anyNeedsConfirmation = true;
+          reconciliationNote =
+            spoolResult.spoolerEvidence ||
+            `Spooler accepted ${file.fileName}, but physical paper output could not be confirmed automatically. Please verify at the printer before reprinting.`;
+        } else if (outcome === 'SUBMITTED' || outcome === 'PRINTING') {
+          anyStillSpooling = true;
+          reconciliationNote =
+            spoolResult.spoolerEvidence ||
+            `Document ${file.fileName} is still actively spooling on "${printerName}".`;
+        } else if (!spoolResult.success && !outcome) {
+          throw new Error(spoolResult.error || `Windows spooler did not confirm ${file.fileName}.`);
+        }
+
+        pagesPrinted +=
+          typeof spoolResult.pagesPrinted === 'number' && spoolResult.pagesPrinted > 0
+            ? spoolResult.pagesPrinted
+            : file.pageCount * file.copies;
       }
 
-      // 5. Physical print succeeded! Immediately persist completion locally
-      job.spoolSubmittedAt = new Date().toISOString();
-      job.printStatus = 'COMPLETED';
-      job.errorMessage = undefined;
+      const nowIso = new Date().toISOString();
+      job.spoolSubmittedAt = nowIso;
       job.retrySafe = false;
       job.pagesPrinted = pagesPrinted;
-      job.updatedAt = new Date().toISOString();
-      this.notify(job);
+      job.updatedAt = nowIso;
 
-      // Queue durable status synchronization to backend
-      outboxManager.enqueue({
-        jobId: job.id,
-        eventType: 'spooler_job_completed',
-        status: 'COMPLETED',
-        spoolerJobId: job.spoolerJobId,
-        printerName,
-        retrySafe: false,
-        pagesPrinted
-      });
+      if (anyNeedsConfirmation) {
+        // P1-13: Honest status for host-based/USB printers (e.g., HP LaserJet P1007) when physical confirmation is unavailable.
+        // Never silently retry or fabricate COMPLETED.
+        job.printStatus = 'AWAITING_RECONCILIATION';
+        job.errorMessage = reconciliationNote;
+        this.notify(job);
 
-      logger.info('AGENT', `Physical printing successfully completed for job ${job.id} on "${printerName}". Spooler Job ID: ${job.spoolerJobId || 'assigned'}`);
-      this.activeJobs.delete(job.id);
+        outboxManager.enqueue({
+          jobId: job.id,
+          eventType: 'spooler_submission_accepted',
+          status: 'AWAITING_RECONCILIATION',
+          spoolerJobId: job.spoolerJobId,
+          errorMessage: reconciliationNote,
+          printerName,
+          retrySafe: false,
+          pagesPrinted
+        });
+
+        logger.warn(
+          'AGENT',
+          `Job ${job.id} submitted to "${printerName}" and marked AWAITING_RECONCILIATION (no duplicate auto-reprint): ${reconciliationNote}`
+        );
+        this.activeJobs.delete(job.id);
+      } else if (anyStillSpooling) {
+        job.printStatus = 'SUBMITTED_TO_SPOOLER';
+        job.errorMessage = reconciliationNote;
+        this.notify(job);
+
+        outboxManager.enqueue({
+          jobId: job.id,
+          eventType: 'spooler_submission_accepted',
+          status: 'SUBMITTED_TO_SPOOLER',
+          spoolerJobId: job.spoolerJobId,
+          errorMessage: reconciliationNote,
+          printerName,
+          retrySafe: false,
+          pagesPrinted
+        });
+
+        logger.info(
+          'AGENT',
+          `Job ${job.id} actively spooling on "${printerName}" (SUBMITTED_TO_SPOOLER). Spooler Job ID: ${job.spoolerJobId || 'assigned'}`
+        );
+        this.activeJobs.delete(job.id);
+      } else {
+        // 5. Physical print confirmed by Windows Print Spooler
+        job.printStatus = 'COMPLETED';
+        job.errorMessage = undefined;
+        this.notify(job);
+
+        outboxManager.enqueue({
+          jobId: job.id,
+          eventType: 'spooler_job_completed',
+          status: 'COMPLETED',
+          spoolerJobId: job.spoolerJobId,
+          printerName,
+          retrySafe: false,
+          pagesPrinted
+        });
+
+        logger.info('AGENT', `Physical printing confirmed completed for job ${job.id} on "${printerName}". Spooler Job ID: ${job.spoolerJobId || 'assigned'}`);
+        this.activeJobs.delete(job.id);
+      }
     } catch (err: any) {
       const errorMessage = err instanceof Error ? err.message : 'Unknown print error';
       logger.error('AGENT', `Print pipeline error for job ${job.id} on "${printerName}": ${errorMessage}`);

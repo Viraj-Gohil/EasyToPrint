@@ -157,6 +157,10 @@ export class PrintAgentService {
     return this.queueManager.retryJob(jobId);
   }
 
+  public hasActivePrintJobs(): boolean {
+    return this.queueManager.hasActivePrintJobs();
+  }
+
   private setStatus(status: AgentConnectionStatus): void {
     this.currentStatus = status;
     if (this.onStatusChangeListener) {

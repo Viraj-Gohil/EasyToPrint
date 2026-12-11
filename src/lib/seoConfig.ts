@@ -1,11 +1,11 @@
 import { ADMIN_BASE_PATH } from './adminConfig.js';
 import { BLOG_POSTS, BlogPost, getBlogPostBySlug } from './blogData.js';
 import { FEATURE_LANDING_PAGES, FeatureLandingPageData } from './featurePagesData.js';
-import { getCanonicalSiteUrl } from './domainConfig.js';
+import { OFFICIAL_SITE_URL } from './domainConfig.js';
 
-export const CANONICAL_DOMAIN = getCanonicalSiteUrl();
+export const CANONICAL_DOMAIN = OFFICIAL_SITE_URL;
 export const OG_IMAGE_URL = `${CANONICAL_DOMAIN}/assets/easytoprint-og-card.png`;
-export const DEFAULT_OG_IMAGE_ALT = 'EasyToPrint – Print Shop Management Software in India';
+export const DEFAULT_OG_IMAGE_ALT = 'EasyToPrint — QR Code Printing & Print Shop Automation';
 export const LOGO_IMAGE_URL = `${CANONICAL_DOMAIN}/assets/easytoprint-logo.png`;
 
 export interface RouteSeoMetadata {
@@ -102,36 +102,69 @@ export function getLegacyRedirectTarget(pathname: string): string | null {
 const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
   '/': {
     path: '/',
-    title: 'EasyToPrint – Print Shop Management Software in India',
+    title: 'EasyToPrint | QR Code Printing & Print Shop Automation',
     description:
-      'Manage your printing and xerox shop digitally with EasyToPrint. Accept QR-based print orders, online payments, automate print jobs and manage printers with ease.',
+      'EasyToPrint simplifies document printing with QR code uploads, digital print queues, and print shop management tools. Explore smarter printing.',
     canonical: `${CANONICAL_DOMAIN}/`,
     robots: 'index, follow',
     ogType: 'website',
     ogImage: OG_IMAGE_URL,
     ogImageAlt: DEFAULT_OG_IMAGE_ALT,
-    h1: 'Run Your Xerox Shop on Autopilot with EasyToPrint',
+    h1: 'EasyToPrint — Smart Online Printing & Print Shop Automation',
     includeSoftwareSchema: true,
-    includePricingOffers: false,
+    includePricingOffers: true,
     includeFaqSchema: true,
     faqItems: STRUCTURED_DATA_FAQ_ITEMS,
-    lastmod: '2026-04-12',
+    lastmod: '2026-12-11',
     changefreq: 'weekly',
     priority: '1.0',
     ssrSummary:
-      'EasyToPrint is a Print Shop Management Software built for Indian Xerox shops, college reprography centres, and commercial print counters. Replace WhatsApp Web and USB pen drives with touch-free QR-based print orders, automatic PDF page counting, instant UPI payments, and automated Windows desktop printing.',
+      'EasyToPrint is an online document printing and print shop automation platform built for photocopy counters, Xerox shops, college reprography centres, and commercial print businesses. Customers scan a counter QR code to upload PDF or image files, customize print preferences, and pay via UPI while your Windows Print Agent dispatches paid jobs directly to connected printers.',
     ssrBullets: [
-      'Counter QR code self-service ordering with zero mobile app download required',
-      'Automatic PDF page count inspection and per-page rate calculation in INR',
-      'Instant UPI checkout via Google Pay, PhonePe, Paytm, and Razorpay before printing',
-      'Windows Desktop Print Agent with multi-printer capability detection and auto-spooling'
+      'Counter QR code document uploads in any mobile browser with zero app download required',
+      'PDF and image printing with automatic page counting, live preview, and real-time INR pricing',
+      'Instant Razorpay UPI and card checkout before jobs enter the shop print queue',
+      'Windows Desktop Print Agent with multi-printer capability detection and automated Win32 spooling'
+    ],
+    ssrSections: [
+      {
+        heading: 'How EasyToPrint Works',
+        paragraphs: [
+          'EasyToPrint connects walk-in smartphones, your cloud shop dashboard, and physical counter printers through one unified workflow. Customers scan your branded QR standee, upload PDF, JPG, or PNG documents, select paper size, color mode, duplex, and copy count, and complete payment online.',
+          'Once payment is confirmed, the EasyToPrint Windows Print Agent pulls the verified job from your digital queue and spools it straight to the matching printer without WhatsApp Web forwarding or USB pen drives.'
+        ]
+      },
+      {
+        heading: 'Smart Printing Features',
+        paragraphs: [
+          'Every counter gets automatic PDF page counting, live WYSIWYG print previews, per-page rate cards for Black & White and Color printing, encrypted file transfer over TLS, automatic post-print document cleanup, and real-time customer order status tracking.'
+        ]
+      },
+      {
+        heading: 'Simplify Your Print Shop Operations',
+        paragraphs: [
+          'Manage multiple USB and network printers from one Windows PC, route monochrome laser and color inkjet jobs by hardware capability, pause or retry jobs from a live digital queue, and track counter revenue without manual change calculation.'
+        ]
+      },
+      {
+        heading: 'Print Documents in Three Simple Steps',
+        paragraphs: [
+          '1. Scan the shop counter QR code and upload PDF or image files from phone or laptop. 2. Review live print previews and select copies, paper size, color, and single or double-sided layout. 3. Pay securely via UPI or card and collect finished prints while tracking live status.'
+        ]
+      },
+      {
+        heading: 'Transparent Print Shop Pricing Plans',
+        paragraphs: [
+          'Starter Plan at ₹399/month (7-day free trial, 500 jobs/month, 1 Windows printer), Growth Plan at ₹699/month (2,000 jobs/month, up to 5 printers, smart routing), and Business Plan at ₹1,199/month launch offer (5,000 jobs/month, up to 10 printers, dynamic load balancing).'
+        ]
+      }
     ]
   },
   '/features': {
     path: '/features',
-    title: 'Print Shop Automation Features – QR Ordering & Queue | EasyToPrint',
+    title: 'Print Shop Automation Features & QR Queue | EasyToPrint',
     description:
-      'Explore EasyToPrint features for Xerox and printing shops in India: touch-free QR file uploads, automated page counting, instant UPI checkout, and multi-printer routing.',
+      'Explore EasyToPrint features for print and Xerox shops: QR code document uploads, automated page counting, instant UPI checkout, and multi-printer routing.',
     canonical: `${CANONICAL_DOMAIN}/features`,
     robots: 'index, follow',
     ogType: 'website',
@@ -143,7 +176,7 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
       { name: 'Features', url: `${CANONICAL_DOMAIN}/features` }
     ],
     includeSoftwareSchema: true,
-    lastmod: '2026-04-12',
+    lastmod: '2026-12-11',
     changefreq: 'weekly',
     priority: '0.9',
     ssrSummary:
@@ -159,7 +192,7 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
     path: '/how-it-works',
     title: 'How EasyToPrint Works – QR Printing & Auto-Print Workflow',
     description:
-      'See how customers scan a QR code, upload PDFs, and pay via UPI while EasyToPrint automatically routes paid jobs to your shop’s Windows printers in seconds.',
+      'See how customers scan a QR code, upload PDFs, and pay via UPI while EasyToPrint routes paid jobs to your shop Windows printers in seconds.',
     canonical: `${CANONICAL_DOMAIN}/how-it-works`,
     robots: 'index, follow',
     ogType: 'website',
@@ -171,7 +204,7 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
       { name: 'How It Works', url: `${CANONICAL_DOMAIN}/how-it-works` }
     ],
     includeSoftwareSchema: true,
-    lastmod: '2026-04-12',
+    lastmod: '2026-12-11',
     changefreq: 'weekly',
     priority: '0.9',
     ssrSummary:
@@ -184,9 +217,9 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
   },
   '/pricing': {
     path: '/pricing',
-    title: 'Pricing Plans – Xerox & Print Shop Software India | EasyToPrint',
+    title: 'Pricing Plans – Print Shop Software India | EasyToPrint',
     description:
-      'Transparent monthly and yearly subscription plans starting at ₹399/mo with a 7-day free trial. Automate your Xerox counter, QR ordering, and Windows printers.',
+      'Transparent monthly and yearly plans starting at ₹399/mo with a 7-day free trial. Automate your Xerox counter, QR ordering, and Windows printers.',
     canonical: `${CANONICAL_DOMAIN}/pricing`,
     robots: 'index, follow',
     ogType: 'website',
@@ -201,7 +234,7 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
     includePricingOffers: true,
     includeFaqSchema: true,
     faqItems: STRUCTURED_DATA_FAQ_ITEMS,
-    lastmod: '2026-04-12',
+    lastmod: '2026-12-11',
     changefreq: 'weekly',
     priority: '0.8',
     ssrSummary:
@@ -216,7 +249,7 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
     path: '/about',
     title: 'About EasyToPrint – Print Shop Automation Software India',
     description:
-      'Learn how EasyToPrint helps Indian Xerox shops, stationery stores, and document printing centres streamline QR print orders, UPI payments, and Windows printing.',
+      'Learn how EasyToPrint helps Xerox shops, stationery stores, and document printing centres streamline QR print orders, UPI payments, and Windows printing.',
     canonical: `${CANONICAL_DOMAIN}/about`,
     robots: 'index, follow',
     ogType: 'website',
@@ -227,7 +260,7 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
       { name: 'Home', url: `${CANONICAL_DOMAIN}/` },
       { name: 'About EasyToPrint', url: `${CANONICAL_DOMAIN}/about` }
     ],
-    lastmod: '2026-04-12',
+    lastmod: '2026-12-11',
     changefreq: 'monthly',
     priority: '0.7',
     ssrSummary:
@@ -248,7 +281,7 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
       { name: 'Home', url: `${CANONICAL_DOMAIN}/` },
       { name: 'Contact Us', url: `${CANONICAL_DOMAIN}/contact` }
     ],
-    lastmod: '2026-04-12',
+    lastmod: '2026-12-11',
     changefreq: 'monthly',
     priority: '0.7',
     ssrSummary:
@@ -256,7 +289,7 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
   },
   '/faq': {
     path: '/faq',
-    title: 'Frequently Asked Questions – EasyToPrint Print Shop Software',
+    title: 'Frequently Asked Questions – EasyToPrint Print Software',
     description:
       'Answers to common questions about EasyToPrint QR ordering, supported Windows printers, instant UPI payments, multi-printer routing, and shop setup.',
     canonical: `${CANONICAL_DOMAIN}/faq`,
@@ -271,7 +304,7 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
     ],
     includeFaqSchema: true,
     faqItems: STRUCTURED_DATA_FAQ_ITEMS,
-    lastmod: '2026-04-12',
+    lastmod: '2026-12-11',
     changefreq: 'monthly',
     priority: '0.7',
     ssrSummary:
@@ -279,9 +312,9 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
   },
   '/blog': {
     path: '/blog',
-    title: 'EasyToPrint Blog – Print Shop & Xerox Automation Guides India',
+    title: 'EasyToPrint Blog – Print Shop & Xerox Automation Guides',
     description:
-      'Practical guides for Indian Xerox and printing shop owners on print shop management software, QR code printing orders, UPI payments, and multi-printer workflows.',
+      'Practical guides for Xerox and printing shop owners on print shop management software, QR code printing orders, UPI payments, and multi-printer workflows.',
     canonical: `${CANONICAL_DOMAIN}/blog`,
     robots: 'index, follow',
     ogType: 'website',
@@ -292,7 +325,7 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
       { name: 'Home', url: `${CANONICAL_DOMAIN}/` },
       { name: 'Blog', url: `${CANONICAL_DOMAIN}/blog` }
     ],
-    lastmod: '2026-04-12',
+    lastmod: '2026-12-11',
     changefreq: 'weekly',
     priority: '0.8',
     ssrSummary:
@@ -301,9 +334,9 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
   },
   '/privacy': {
     path: '/privacy',
-    title: 'Privacy Policy – Document Security & Data Protection | EasyToPrint',
+    title: 'Privacy Policy – Document Data Protection | EasyToPrint',
     description:
-      'Read how EasyToPrint protects uploaded customer PDFs, automates post-print file purging, secures shop credentials with Windows DPAPI, and handles payment metadata.',
+      'Read how EasyToPrint protects uploaded customer PDFs, automates post-print file purging, secures shop credentials with DPAPI, and handles payment data.',
     canonical: `${CANONICAL_DOMAIN}/privacy`,
     robots: 'index, follow',
     ogType: 'website',
@@ -314,7 +347,7 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
       { name: 'Home', url: `${CANONICAL_DOMAIN}/` },
       { name: 'Privacy Policy', url: `${CANONICAL_DOMAIN}/privacy` }
     ],
-    lastmod: '2026-04-12',
+    lastmod: '2026-12-11',
     changefreq: 'monthly',
     priority: '0.4',
     ssrSummary:
@@ -322,7 +355,7 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
   },
   '/terms': {
     path: '/terms',
-    title: 'Terms of Service – Shop & Customer Usage Terms | EasyToPrint',
+    title: 'Terms of Service – Shop & Customer Terms | EasyToPrint',
     description:
       'Review the EasyToPrint Terms of Service governing print shop SaaS subscriptions, Windows Print Agent operation, customer document uploads, and UPI billing.',
     canonical: `${CANONICAL_DOMAIN}/terms`,
@@ -335,7 +368,7 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
       { name: 'Home', url: `${CANONICAL_DOMAIN}/` },
       { name: 'Terms of Service', url: `${CANONICAL_DOMAIN}/terms` }
     ],
-    lastmod: '2026-04-12',
+    lastmod: '2026-12-11',
     changefreq: 'monthly',
     priority: '0.4',
     ssrSummary:
@@ -343,7 +376,7 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
   },
   '/refund-policy': {
     path: '/refund-policy',
-    title: 'Refund & Cancellation Policy – Subscriptions & Orders | EasyToPrint',
+    title: 'Refund & Cancellation Policy | EasyToPrint',
     description:
       'Understand EasyToPrint refund and cancellation policies for print shop SaaS subscriptions, 7-day free trials, and failed or unprinted customer print orders.',
     canonical: `${CANONICAL_DOMAIN}/refund-policy`,
@@ -356,7 +389,7 @@ const CORE_PUBLIC_ROUTES: Record<string, RouteSeoMetadata> = {
       { name: 'Home', url: `${CANONICAL_DOMAIN}/` },
       { name: 'Refund Policy', url: `${CANONICAL_DOMAIN}/refund-policy` }
     ],
-    lastmod: '2026-04-12',
+    lastmod: '2026-12-11',
     changefreq: 'monthly',
     priority: '0.4',
     ssrSummary:
@@ -384,7 +417,7 @@ function featurePageToSeo(page: FeatureLandingPageData): RouteSeoMetadata {
     includePricingOffers: false,
     includeFaqSchema: true,
     faqItems: page.faqs,
-    lastmod: '2026-04-12',
+    lastmod: '2026-12-11',
     changefreq: 'weekly',
     priority: '0.9',
     ssrSummary: page.heroSubtitle,
@@ -465,6 +498,8 @@ export const PRIVATE_NOINDEX_PREFIXES = [
   '/agent',
   '/customer',
   '/track-print',
+  '/payment',
+  '/checkout',
   '/s/',
   '/print/'
 ];
@@ -535,6 +570,7 @@ export function buildJsonLdGraph(seo: RouteSeoMetadata): Record<string, unknown>
       url: `${CANONICAL_DOMAIN}/`,
       logo: {
         '@type': 'ImageObject',
+        '@id': `${CANONICAL_DOMAIN}/#logo`,
         url: LOGO_IMAGE_URL,
         width: 480,
         height: 120
@@ -549,7 +585,7 @@ export function buildJsonLdGraph(seo: RouteSeoMetadata): Record<string, unknown>
         }
       ],
       description:
-        'Digital printing and print shop management platform for local printing shops, Xerox shops, and photocopy businesses in India.'
+        'Online document printing and print shop management platform for local printing shops, Xerox shops, and photocopy businesses.'
     },
     {
       '@type': 'WebSite',
@@ -564,58 +600,79 @@ export function buildJsonLdGraph(seo: RouteSeoMetadata): Record<string, unknown>
   ];
 
   if (seo.includeSoftwareSchema) {
+    const detailedOffers = [
+      {
+        '@type': 'Offer',
+        name: 'Starter Plan',
+        price: '399',
+        priceCurrency: 'INR',
+        url: `${CANONICAL_DOMAIN}/pricing`,
+        availability: 'https://schema.org/InStock',
+        description: '500 print jobs per month, 1 registered Windows printer, 7-day free trial.'
+      },
+      {
+        '@type': 'Offer',
+        name: 'Growth Plan',
+        price: '699',
+        priceCurrency: 'INR',
+        url: `${CANONICAL_DOMAIN}/pricing`,
+        availability: 'https://schema.org/InStock',
+        description: '2,000 print jobs per month, up to 5 Windows printers, smart capability routing.'
+      },
+      {
+        '@type': 'Offer',
+        name: 'Business Plan',
+        price: '1199',
+        priceCurrency: 'INR',
+        url: `${CANONICAL_DOMAIN}/pricing`,
+        availability: 'https://schema.org/InStock',
+        description: '5,000 print jobs per month, up to 10 Windows printers, dynamic load balancing.'
+      }
+    ];
+
+    // Always include valid AggregateOffer so SoftwareApplication satisfies Schema.org & Google Rich Results requirements
+    const offersNode: Record<string, unknown> = seo.includePricingOffers
+      ? {
+          '@type': 'AggregateOffer',
+          lowPrice: '399',
+          highPrice: '1199',
+          priceCurrency: 'INR',
+          offerCount: detailedOffers.length,
+          url: `${CANONICAL_DOMAIN}/pricing`,
+          offers: detailedOffers
+        }
+      : {
+          '@type': 'AggregateOffer',
+          lowPrice: '399',
+          highPrice: '1199',
+          priceCurrency: 'INR',
+          offerCount: detailedOffers.length,
+          url: `${CANONICAL_DOMAIN}/pricing`
+        };
+
     const softwareNode: Record<string, unknown> = {
       '@type': 'SoftwareApplication',
       '@id': `${CANONICAL_DOMAIN}/#software`,
       name: 'EasyToPrint',
       applicationCategory: 'BusinessApplication',
       operatingSystem: 'Web Browser, Windows 10, Windows 11',
-      description: 'Print shop management and print order automation software.',
+      description:
+        'QR code online printing and print shop automation software with digital print queues, instant UPI payments, and a Windows Print Agent.',
       url: `${CANONICAL_DOMAIN}/`,
+      image: OG_IMAGE_URL,
       publisher: {
         '@id': `${CANONICAL_DOMAIN}/#organization`
       },
+      offers: offersNode,
       featureList: [
         'QR-Based Online Print Ordering',
-        'Customer PDF Upload, Live Preview & Automatic Page Counting',
+        'Customer PDF & Image Upload, Live Preview & Automatic Page Counting',
         'Instant UPI Payment Integration via Razorpay',
         'Centralized Print Shop Management Dashboard',
         'Automated Windows Desktop Print Agent (Win32 Spooler)',
         'Multi-Printer Capability Detection & Smart Queue Routing'
       ]
     };
-
-    if (seo.includePricingOffers) {
-      softwareNode.offers = [
-        {
-          '@type': 'Offer',
-          name: 'Starter Plan',
-          price: '399',
-          priceCurrency: 'INR',
-          url: `${CANONICAL_DOMAIN}/pricing`,
-          availability: 'https://schema.org/InStock',
-          description: '500 print jobs/month, 1 registered Windows printer, 7-day free trial.'
-        },
-        {
-          '@type': 'Offer',
-          name: 'Growth Plan',
-          price: '699',
-          priceCurrency: 'INR',
-          url: `${CANONICAL_DOMAIN}/pricing`,
-          availability: 'https://schema.org/InStock',
-          description: '2,000 print jobs/month, up to 5 Windows printers, smart capability routing.'
-        },
-        {
-          '@type': 'Offer',
-          name: 'Business Plan',
-          price: '1199',
-          priceCurrency: 'INR',
-          url: `${CANONICAL_DOMAIN}/pricing`,
-          availability: 'https://schema.org/InStock',
-          description: '5,000 print jobs/month, up to 10 Windows printers, dynamic load balancing.'
-        }
-      ];
-    }
 
     graph.push(softwareNode);
   }
@@ -731,6 +788,10 @@ export function buildRobotsTxt(): string {
     'Disallow: /customer',
     'Disallow: /customer/',
     'Disallow: /track-print',
+    'Disallow: /payment',
+    'Disallow: /payment/',
+    'Disallow: /checkout',
+    'Disallow: /checkout/',
     'Disallow: /s/',
     'Disallow: /print/',
     'Disallow: /api/',

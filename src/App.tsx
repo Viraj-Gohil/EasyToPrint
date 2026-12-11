@@ -297,7 +297,7 @@ const AppRouter: React.FC = () => {
     return (
       <div className="min-h-screen bg-[#F7F8F7] flex flex-col">
         <Navbar />
-        <main key="admin-login-page" className="flex-1 etp-page-enter">
+        <main id="main-content" tabIndex={-1} key="admin-login-page" className="flex-1 etp-page-enter focus:outline-none">
           <AdminLogin />
         </main>
       </div>
@@ -319,7 +319,7 @@ const AppRouter: React.FC = () => {
       activeShop.slug;
     return (
       <div className="min-h-screen bg-[#f8fafc] flex flex-col">
-        <main key={`customer-flow-${slug}`} className="flex-1 etp-page-enter">
+        <main id="main-content" tabIndex={-1} key={`customer-flow-${slug}`} className="flex-1 etp-page-enter focus:outline-none">
           <CustomerPrintFlow shopSlug={slug} />
         </main>
       </div>
@@ -329,8 +329,8 @@ const AppRouter: React.FC = () => {
   // 1.5. Track Print Page: /track-print
   if (path === '/track-print' || path.startsWith('/track-print')) {
     return (
-      <div className="min-h-screen bg-[#F6F6F6] flex flex-col w-full overflow-x-hidden">
-        <main key="track-print-page" className="flex-1 w-full etp-page-enter">
+      <div className="min-h-screen bg-[#F6F6F6] flex flex-col w-full overflow-x-clip">
+        <main id="main-content" tabIndex={-1} key="track-print-page" className="flex-1 w-full etp-page-enter focus:outline-none">
           <TrackPrintPage />
         </main>
       </div>
@@ -360,7 +360,7 @@ const AppRouter: React.FC = () => {
     return (
       <div className="min-h-screen bg-[#f8fafc] flex flex-col">
         <Navbar />
-        <main key={`public-seo-${path}`} className="flex-1 etp-page-enter">
+        <main id="main-content" tabIndex={-1} key={`public-seo-${path}`} className="flex-1 etp-page-enter focus:outline-none">
           {resolvedPublicPage}
         </main>
         <Footer />
@@ -372,7 +372,7 @@ const AppRouter: React.FC = () => {
   if (path.startsWith('/customer')) {
     return (
       <div className="min-h-screen bg-[#f8fafc] flex flex-col">
-        <main key="customer-flow-redirect" className="flex-1 etp-page-enter">
+        <main id="main-content" tabIndex={-1} key="customer-flow-redirect" className="flex-1 etp-page-enter focus:outline-none">
           <CustomerPrintFlow shopSlug={activeShop.slug} />
         </main>
       </div>
@@ -397,8 +397,10 @@ const AppRouter: React.FC = () => {
       <div className="min-h-screen bg-[#f8fafc] flex flex-col">
         <Navbar />
         <main
+          id="main-content"
+          tabIndex={-1}
           key={`auth-${isRegister ? 'register' : isForgot ? 'forgot' : 'login'}`}
-          className="flex-1 etp-page-enter"
+          className="flex-1 etp-page-enter focus:outline-none"
         >
           <AuthPages initialView={isRegister ? 'register' : isForgot ? 'forgot' : 'login'} />
         </main>
@@ -673,7 +675,7 @@ const AppRouter: React.FC = () => {
     return (
       <div className="min-h-screen bg-[#f8fafc] flex flex-col">
         <Navbar />
-        <main key="landing-page" className="flex-1 etp-page-enter">
+        <main id="main-content" tabIndex={-1} key="landing-page" className="flex-1 etp-page-enter focus:outline-none">
           <LandingPage />
         </main>
         <Footer />
@@ -685,7 +687,7 @@ const AppRouter: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#f8fafc] flex flex-col">
       <Navbar />
-      <main key="not-found-page" className="flex-1 etp-page-enter">
+      <main id="main-content" tabIndex={-1} key="not-found-page" className="flex-1 etp-page-enter focus:outline-none">
         <NotFoundPage />
       </main>
       <Footer />
@@ -709,6 +711,12 @@ const AppContent: React.FC = () => {
       onNavigate={navigate}
       fallbackDashboardPath={fallbackDashboardPath}
     >
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2.5 focus:rounded-xl focus:bg-[#080808] focus:text-white focus:text-sm focus:font-bold focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
       <SEOHead currentPath={currentPath} />
       <TopRouteLoader active={isLoadingData} routeKey={currentPath} />
       <Suspense fallback={<TopRouteLoader active routeKey={currentPath} />}>

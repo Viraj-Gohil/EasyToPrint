@@ -7,7 +7,8 @@ import {
   PrintJobItem,
   AgentLogEntry,
   TestPrintResult,
-  QueueMetrics
+  QueueMetrics,
+  UpdaterStateSnapshot
 } from '../renderer/types/agent.js';
 
 // Secure Preload Bridge exposing strictly typed IPC methods
@@ -89,6 +90,17 @@ contextBridge.exposeInMainWorld('electronAgentAPI', {
   // System Health
   getSystemHealth: (): Promise<any> => ipcRenderer.invoke('health:get-system-health'),
   runStorageCleanup: (): Promise<{ success: boolean; freedMb: number; message: string }> => ipcRenderer.invoke('health:run-cleanup'),
+
+  // P1-13: Real Signed Auto-Updater
+  getUpdaterState: (): Promise<UpdaterStateSnapshot> => ipcRenderer.invoke('updater:get-state'),
+  checkForUpdates: (): Promise<UpdaterStateSnapshot> => ipcRenderer.invoke('updater:check'),
+  downloadUpdate: (): Promise<UpdaterStateSnapshot> => ipcRenderer.invoke('updater:download'),
+  installUpdate: (): Promise<UpdaterStateSnapshot> => ipcRenderer.invoke('updater:install'),
+  onUpdaterChanged: (callback: (snapshot: UpdaterStateSnapshot) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, snapshot: UpdaterStateSnapshot) => callback(snapshot);
+    ipcRenderer.on('event:updater-changed', handler);
+    return () => ipcRenderer.removeListener('event:updater-changed', handler);
+  },
 
   // Window Controls
   minimizeToTray: (): void => ipcRenderer.send('window:minimize-to-tray'),

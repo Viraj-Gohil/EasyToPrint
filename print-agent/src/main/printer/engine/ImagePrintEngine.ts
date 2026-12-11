@@ -121,16 +121,25 @@ export class ImagePrintEngine {
 
     request.onProgress?.('SPOOLER_TRACKING', 80);
 
-    // Track active spooler despooling
+    // P1-13: Track real Windows Print Spooler job & hardware state
     const spoolerCheck = await spoolerMonitor.trackJobUntilDespooled(
       request.printerName,
-      Math.min(30000, request.timeoutMs || 30000)
+      Math.min(25000, request.timeoutMs || 25000),
+      1200,
+      nativeResult.spoolerJobId
     );
 
-    if (!spoolerCheck.completed) {
+    const resolvedJobId = spoolerCheck.spoolerJobId ?? nativeResult.spoolerJobId;
+
+    if (spoolerCheck.outcome === 'FAILED') {
       return {
         ...nativeResult,
         success: false,
+        submitted: true,
+        spoolerJobId: resolvedJobId,
+        spoolerOutcome: 'FAILED',
+        pagesPrinted: spoolerCheck.pagesPrinted,
+        spoolerEvidence: spoolerCheck.evidence,
         errorCode: 'SPOOLER_ERROR',
         errorMessage: spoolerCheck.error || 'Spooler reported error while despooling document.',
         executionDurationMs: Date.now() - startTime,
@@ -141,13 +150,17 @@ export class ImagePrintEngine {
     request.onProgress?.('SPOOLER_TRACKING', 100);
 
     return {
-      success: true,
+      success: spoolerCheck.outcome === 'COMPLETED',
       submitted: true,
       jobId: request.jobId,
       printerName: request.printerName,
       format: verifiedFormat,
       totalPages: 1,
       copies: request.copies || 1,
+      spoolerJobId: resolvedJobId,
+      spoolerOutcome: spoolerCheck.outcome,
+      pagesPrinted: spoolerCheck.pagesPrinted,
+      spoolerEvidence: spoolerCheck.evidence,
       executionDurationMs: Date.now() - startTime,
       stageReached: 'SPOOLED'
     };

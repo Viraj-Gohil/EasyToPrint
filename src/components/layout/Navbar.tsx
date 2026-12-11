@@ -138,14 +138,14 @@ export const Navbar: React.FC = () => {
       {/* ========================================================================= */}
       {/* FLOATING PILL NAVBAR (MATCHING QWIKPRINT REFERENCE DESIGN)                 */}
       {/* ========================================================================= */}
-      <header className="sticky top-3 sm:top-5 z-50 w-full px-4 sm:px-6 flex justify-center pointer-events-none font-['Manrope',sans-serif] mb-1">
-        <div className="pointer-events-auto bg-white/95 backdrop-blur-md rounded-full border border-[#E1E7E1] shadow-[0_10px_35px_-5px_rgba(0,0,0,0.07),0_2px_8px_-2px_rgba(0,0,0,0.04)] px-5 py-2.5 sm:px-7 sm:py-2.5 flex items-center justify-between gap-5 sm:gap-7 transition-all duration-300 max-w-5xl w-full sm:w-auto">
+      <header className="sticky top-2.5 sm:top-5 z-50 w-full px-3 sm:px-6 flex justify-center pointer-events-none font-['Manrope',sans-serif] mb-1">
+        <div className="pointer-events-auto bg-white/95 backdrop-blur-md rounded-full border border-[#E1E7E1] shadow-[0_10px_35px_-5px_rgba(0,0,0,0.07),0_2px_8px_-2px_rgba(0,0,0,0.04)] px-3.5 py-2 sm:px-7 sm:py-2.5 flex items-center justify-between gap-2 sm:gap-7 transition-all duration-300 max-w-5xl w-full sm:w-auto">
           
           {/* --------------------------------------------------------------------- */}
           {/* DESKTOP LEFT LINKS: About Us | Features | How It Works               */}
           {/* --------------------------------------------------------------------- */}
           {!isCustomerFlow && (
-            <div className="hidden md:flex items-center gap-5 lg:gap-6 text-sm font-medium text-[#111111]">
+            <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-5 lg:gap-6 text-sm font-medium text-[#111111]">
               <a
                 href="/about"
                 onClick={(e) => {
@@ -196,13 +196,13 @@ export const Navbar: React.FC = () => {
               >
                 How It Works
               </a>
-            </div>
+            </nav>
           )}
 
           {/* --------------------------------------------------------------------- */}
           {/* CENTRE: BRAND LOGO (EXACTLY AS IN REFERENCE IMAGE)                   */}
           {/* --------------------------------------------------------------------- */}
-          <div className="flex items-center gap-2.5 shrink-0 mx-auto md:mx-0 text-bold">
+          <div className="flex items-center gap-2 shrink-0 md:mx-0 font-bold">
             <a
               href="/"
               onClick={(e) => {
@@ -271,21 +271,28 @@ export const Navbar: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setResourcesOpen(!resourcesOpen)}
-                  className={`inline-flex items-center gap-1 transition-colors hover:text-[#00B32D] cursor-pointer whitespace-nowrap ${
-                    resourcesOpen || activeSection === 'faq' ? 'text-[#00B32D] font-bold' : 'text-[#111111]'
+                  aria-expanded={resourcesOpen}
+                  aria-haspopup="true"
+                  aria-controls="navbar-resources-menu"
+                  className={`inline-flex items-center gap-1 transition-colors hover:text-[#00851B] cursor-pointer whitespace-nowrap py-1 ${
+                    resourcesOpen || activeSection === 'faq' ? 'text-[#00851B] font-bold' : 'text-[#111111]'
                   }`}
                 >
                   <span>Resources</span>
                   <ChevronDown
+                    aria-hidden="true"
                     className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                      resourcesOpen ? 'rotate-180 text-[#00B32D]' : 'text-[#646B65]'
+                      resourcesOpen ? 'rotate-180 text-[#00851B]' : 'text-[#4B554D]'
                     }`}
                   />
                 </button>
 
                 {/* Dropdown Menu */}
                 {resourcesOpen && (
-                  <div className="absolute right-0 mt-3 w-72 rounded-2xl bg-white border border-[#E1E7E1] shadow-xl p-2 z-50 etp-dropdown-enter">
+                  <div
+                    id="navbar-resources-menu"
+                    className="absolute right-0 mt-3 w-72 rounded-2xl bg-white border border-[#E1E7E1] shadow-xl p-2 z-50 etp-dropdown-enter"
+                  >
                     <a
                       href="/print-shop-management-software"
                       onClick={(e) => {
@@ -470,10 +477,10 @@ export const Navbar: React.FC = () => {
                       e.preventDefault();
                       navigate('/auth/register');
                     }}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 text-xs lg:text-sm font-bold text-white bg-[#00B32D] hover:bg-[#008F25] active:scale-[0.98] rounded-full transition-all shadow-xs cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[40px] text-xs lg:text-sm font-bold text-white bg-[#00851B] hover:bg-[#007017] active:scale-[0.98] rounded-full transition-all shadow-xs cursor-pointer whitespace-nowrap"
                   >
                     <span>Get Started</span>
-                    <ArrowRight className="w-3.5 h-3.5 stroke-[2.4]" />
+                    <ArrowRight className="w-3.5 h-3.5 stroke-[2.4]" aria-hidden="true" />
                   </a>
                 </div>
               ) : (
@@ -502,23 +509,25 @@ export const Navbar: React.FC = () => {
           {/* --------------------------------------------------------------------- */}
           {/* MOBILE TOGGLE BUTTON                                                  */}
           {/* --------------------------------------------------------------------- */}
-          <div className="flex md:hidden items-center gap-2">
+          <div className="flex md:hidden items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setIsQrScannerOpen(true)}
-              className="px-2.5 py-1 text-xs font-semibold text-white bg-[#00A61C] hover:bg-[#008F25] rounded-full transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 shadow-2xs"
+              className="min-h-[40px] px-3 py-2 text-xs font-bold text-white bg-[#00851B] hover:bg-[#007017] rounded-full transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 shadow-2xs"
             >
-              <QrCode className="w-3.5 h-3.5" />
+              <QrCode className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>Scan QR</span>
             </button>
 
             <button
               type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              aria-label="Toggle navigation menu"
-              className="p-1.5 rounded-full text-[#111111] hover:bg-[#F7F8F7] border border-[#E1E7E1] cursor-pointer"
+              aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-nav-drawer"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-[#111111] hover:bg-[#F7F8F7] border border-[#E1E7E1] cursor-pointer"
             >
-              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+              {mobileMenuOpen ? <X className="w-5 h-5" aria-hidden="true" /> : <Menu className="w-5 h-5" aria-hidden="true" />}
             </button>
           </div>
         </div>
@@ -527,7 +536,11 @@ export const Navbar: React.FC = () => {
         {/* MOBILE FLOATING MENU DROPDOWN                                          */}
         {/* ======================================================================= */}
         {mobileMenuOpen && (
-          <div className="pointer-events-auto absolute top-16 left-4 right-4 sm:left-auto sm:right-auto sm:w-96 mx-auto rounded-3xl bg-white/98 backdrop-blur-md border border-[#E1E7E1] shadow-2xl p-5 space-y-3 font-['Manrope',sans-serif] z-50 etp-dropdown-enter">
+          <nav
+            id="mobile-nav-drawer"
+            aria-label="Mobile navigation"
+            className="pointer-events-auto absolute top-[68px] left-3 right-3 sm:left-auto sm:right-auto sm:w-96 mx-auto rounded-3xl bg-white/98 backdrop-blur-md border border-[#E1E7E1] shadow-2xl p-4 sm:p-5 space-y-3 font-['Manrope',sans-serif] z-50 etp-dropdown-enter max-h-[calc(100vh-92px)] overflow-y-auto"
+          >
             <div className="flex flex-col space-y-1 text-sm font-semibold text-[#111111]">
               <button
                 type="button"
@@ -535,13 +548,13 @@ export const Navbar: React.FC = () => {
                   setMobileMenuOpen(false);
                   setIsQrScannerOpen(true);
                 }}
-                className="px-3.5 py-2.5 text-left rounded-xl bg-[#E8F8EC] hover:bg-[#d5f3dc] text-[#00A61C] flex items-center justify-between transition-colors"
+                className="min-h-[44px] px-3.5 py-2.5 text-left rounded-xl bg-[#E8F8EC] hover:bg-[#d5f3dc] text-[#007017] flex items-center justify-between transition-colors cursor-pointer"
               >
                 <div className="flex items-center gap-2">
-                  <QrCode className="w-4 h-4 text-[#00A61C]" />
+                  <QrCode className="w-4 h-4 text-[#00851B]" aria-hidden="true" />
                   <span>Scan Counter QR</span>
                 </div>
-                <ArrowRight className="w-4 h-4 text-[#00A61C]" />
+                <ArrowRight className="w-4 h-4 text-[#00851B]" aria-hidden="true" />
               </button>
 
               <a
@@ -551,10 +564,10 @@ export const Navbar: React.FC = () => {
                   setMobileMenuOpen(false);
                   navigate('/about');
                 }}
-                className="px-3.5 py-2.5 text-left rounded-xl hover:bg-[#F7F8F7] flex items-center justify-between"
+                className="min-h-[44px] px-3.5 py-2.5 text-left rounded-xl hover:bg-[#F7F8F7] flex items-center justify-between"
               >
                 <span>About Us</span>
-                <ArrowRight className="w-4 h-4 text-[#646B65]" />
+                <ArrowRight className="w-4 h-4 text-[#4B554D]" aria-hidden="true" />
               </a>
 
               <a
@@ -564,10 +577,10 @@ export const Navbar: React.FC = () => {
                   setMobileMenuOpen(false);
                   navigate('/features');
                 }}
-                className="px-3.5 py-2.5 text-left rounded-xl hover:bg-[#F7F8F7] flex items-center justify-between"
+                className="min-h-[44px] px-3.5 py-2.5 text-left rounded-xl hover:bg-[#F7F8F7] flex items-center justify-between"
               >
                 <span>Features</span>
-                <ArrowRight className="w-4 h-4 text-[#646B65]" />
+                <ArrowRight className="w-4 h-4 text-[#4B554D]" aria-hidden="true" />
               </a>
 
               <a
@@ -577,10 +590,10 @@ export const Navbar: React.FC = () => {
                   setMobileMenuOpen(false);
                   navigate('/how-it-works');
                 }}
-                className="px-3.5 py-2.5 text-left rounded-xl hover:bg-[#F7F8F7] flex items-center justify-between"
+                className="min-h-[44px] px-3.5 py-2.5 text-left rounded-xl hover:bg-[#F7F8F7] flex items-center justify-between"
               >
                 <span>How It Works</span>
-                <ArrowRight className="w-4 h-4 text-[#646B65]" />
+                <ArrowRight className="w-4 h-4 text-[#4B554D]" aria-hidden="true" />
               </a>
 
               <a
@@ -590,10 +603,10 @@ export const Navbar: React.FC = () => {
                   setMobileMenuOpen(false);
                   navigate('/pricing');
                 }}
-                className="px-3.5 py-2.5 text-left rounded-xl hover:bg-[#F7F8F7] flex items-center justify-between"
+                className="min-h-[44px] px-3.5 py-2.5 text-left rounded-xl hover:bg-[#F7F8F7] flex items-center justify-between"
               >
                 <span>Pricing</span>
-                <ArrowRight className="w-4 h-4 text-[#646B65]" />
+                <ArrowRight className="w-4 h-4 text-[#4B554D]" aria-hidden="true" />
               </a>
 
               <a
@@ -603,10 +616,10 @@ export const Navbar: React.FC = () => {
                   setMobileMenuOpen(false);
                   navigate('/contact');
                 }}
-                className="px-3.5 py-2.5 text-left rounded-xl hover:bg-[#F7F8F7] flex items-center justify-between"
+                className="min-h-[44px] px-3.5 py-2.5 text-left rounded-xl hover:bg-[#F7F8F7] flex items-center justify-between"
               >
                 <span>Contact us</span>
-                <Headphones className="w-4 h-4 text-[#00B32D]" />
+                <Headphones className="w-4 h-4 text-[#00851B]" aria-hidden="true" />
               </a>
 
               <a
@@ -616,10 +629,10 @@ export const Navbar: React.FC = () => {
                   setMobileMenuOpen(false);
                   navigate('/faq');
                 }}
-                className="px-3.5 py-2.5 text-left rounded-xl hover:bg-[#F7F8F7] flex items-center justify-between"
+                className="min-h-[44px] px-3.5 py-2.5 text-left rounded-xl hover:bg-[#F7F8F7] flex items-center justify-between"
               >
                 <span>FAQ</span>
-                <HelpCircle className="w-4 h-4 text-[#646B65]" />
+                <HelpCircle className="w-4 h-4 text-[#4B554D]" aria-hidden="true" />
               </a>
 
               <a
@@ -629,10 +642,10 @@ export const Navbar: React.FC = () => {
                   setMobileMenuOpen(false);
                   navigate('/blog');
                 }}
-                className="px-3.5 py-2.5 text-left rounded-xl hover:bg-[#F7F8F7] flex items-center justify-between"
+                className="min-h-[44px] px-3.5 py-2.5 text-left rounded-xl hover:bg-[#F7F8F7] flex items-center justify-between"
               >
                 <span>Guides &amp; Blog</span>
-                <BookOpen className="w-4 h-4 text-[#00B32D]" />
+                <BookOpen className="w-4 h-4 text-[#00851B]" aria-hidden="true" />
               </a>
 
               <button
@@ -641,10 +654,10 @@ export const Navbar: React.FC = () => {
                   setMobileMenuOpen(false);
                   setHelpCenterOpen(true);
                 }}
-                className="px-3.5 py-2.5 text-left rounded-xl hover:bg-[#F7F8F7] flex items-center justify-between"
+                className="min-h-[44px] px-3.5 py-2.5 text-left rounded-xl hover:bg-[#F7F8F7] flex items-center justify-between cursor-pointer"
               >
                 <span>Help Center</span>
-                <BookOpen className="w-4 h-4 text-[#646B65]" />
+                <BookOpen className="w-4 h-4 text-[#4B554D]" aria-hidden="true" />
               </button>
             </div>
 
@@ -658,7 +671,7 @@ export const Navbar: React.FC = () => {
                       setMobileMenuOpen(false);
                       navigate('/auth/login');
                     }}
-                    className="w-full py-2.5 px-4 bg-[#F7F8F7] hover:bg-[#E1E7E1] text-[#111111] rounded-full text-sm font-semibold transition-colors text-center cursor-pointer"
+                    className="w-full min-h-[44px] py-2.5 px-4 bg-[#F7F8F7] hover:bg-[#E1E7E1] text-[#111111] rounded-full text-sm font-semibold transition-colors text-center cursor-pointer"
                   >
                     Login
                   </button>
@@ -668,10 +681,10 @@ export const Navbar: React.FC = () => {
                       setMobileMenuOpen(false);
                       navigate('/auth/register');
                     }}
-                    className="w-full py-2.5 px-4 bg-[#00B32D] hover:bg-[#008F25] text-white rounded-full text-sm font-bold transition-colors text-center shadow-xs cursor-pointer flex items-center justify-center gap-2"
+                    className="w-full min-h-[48px] py-3 px-4 bg-[#00851B] hover:bg-[#007017] text-white rounded-full text-sm font-bold transition-colors text-center shadow-xs cursor-pointer flex items-center justify-center gap-2"
                   >
                     <span>Get Started</span>
-                    <ArrowRight className="w-4 h-4 stroke-[2.4]" />
+                    <ArrowRight className="w-4 h-4 stroke-[2.4]" aria-hidden="true" />
                   </button>
                 </>
               ) : (
@@ -684,7 +697,7 @@ export const Navbar: React.FC = () => {
                         currentUser.role === 'ADMIN' ? ADMIN_DASHBOARD_PATH : '/shop/dashboard'
                       );
                     }}
-                    className="w-full py-2.5 px-4 bg-[#00B32D] hover:bg-[#008F25] text-white rounded-full text-sm font-semibold transition-colors text-center shadow-xs cursor-pointer"
+                    className="w-full min-h-[48px] py-3 px-4 bg-[#00851B] hover:bg-[#007017] text-white rounded-full text-sm font-semibold transition-colors text-center shadow-xs cursor-pointer"
                   >
                     {currentUser.role === 'ADMIN' ? 'Admin Console' : 'Shop Console'}
                   </button>
@@ -694,14 +707,14 @@ export const Navbar: React.FC = () => {
                       setMobileMenuOpen(false);
                       logout();
                     }}
-                    className="w-full py-2 px-4 text-xs font-semibold text-[#DC2626] hover:bg-rose-50 rounded-full transition-colors text-center cursor-pointer"
+                    className="w-full min-h-[44px] py-2.5 px-4 text-sm font-semibold text-[#DC2626] hover:bg-rose-50 rounded-full transition-colors text-center cursor-pointer"
                   >
                     Sign Out
                   </button>
                 </>
               )}
             </div>
-          </div>
+          </nav>
         )}
       </header>
 

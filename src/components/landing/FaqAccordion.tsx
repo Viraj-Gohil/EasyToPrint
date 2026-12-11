@@ -95,7 +95,7 @@ export const FaqAccordion: React.FC = () => {
             Frequently Asked Questions
           </h2>
 
-          <p className="text-sm sm:text-base text-[#646B65] max-w-2xl mx-auto">
+          <p className="text-base text-[#4B554D] max-w-2xl mx-auto leading-relaxed">
             Everything you need to know about setting up EasyToPrint, connecting your printers, and automating your shop's printing workflow.
           </p>
 
@@ -104,24 +104,25 @@ export const FaqAccordion: React.FC = () => {
             <button
               type="button"
               onClick={handleToggleAll}
-              className="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-[#008F25] bg-[#E8F8EC] hover:bg-[#A7F3D0]/40 border border-[#A7F3D0] transition-colors cursor-pointer"
+              className="min-h-[44px] px-4 py-2 rounded-xl text-sm font-semibold text-[#007A1F] bg-[#E8F8EC] hover:bg-[#A7F3D0]/40 border border-[#A7F3D0] transition-colors cursor-pointer"
             >
               {allExpanded ? 'Collapse All Answers' : 'Expand All Answers'}
             </button>
           </div>
         </div>
 
-        {/* Accordion List – Exactly 7 Questions */}
+        {/* Accordion List – 7 Questions Synchronized with FAQPage JSON-LD */}
         <div className="space-y-3.5">
           {FAQ_ITEMS.map((faq, idx) => {
             const isOpen = allExpanded || openIndex === idx;
+            const panelId = `faq-panel-${faq.id}`;
 
             return (
               <div
                 key={faq.id}
                 className={`rounded-2xl transition-all border ${
                   isOpen
-                    ? 'border-[#00B32D] bg-[#F7F8F7] shadow-sm'
+                    ? 'border-[#00851B] bg-[#F7F8F7] shadow-sm'
                     : 'border-[#E1E7E1] bg-[#F7F8F7] hover:border-[#A7F3D0]'
                 }`}
               >
@@ -129,14 +130,16 @@ export const FaqAccordion: React.FC = () => {
                   type="button"
                   onClick={() => handleToggle(idx)}
                   aria-expanded={isOpen}
-                  className="w-full p-5 sm:p-6 text-left flex items-center justify-between gap-4 cursor-pointer focus:outline-hidden"
+                  aria-controls={panelId}
+                  className="w-full min-h-[56px] p-4 sm:p-6 text-left flex items-center justify-between gap-3 sm:gap-4 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#00851B] rounded-2xl"
                 >
-                  <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
+                  <div className="flex items-center gap-3 sm:gap-4 min-w-0">
                     <span
-                      className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center text-xs font-bold shrink-0 transition-colors ${
+                      aria-hidden="true"
+                      className={`w-8 h-8 rounded-xl flex items-center justify-center text-xs font-bold shrink-0 transition-colors ${
                         isOpen
-                          ? 'bg-[#00B32D] text-white shadow-xs'
-                          : 'bg-white border border-[#E1E7E1] text-[#646B65]'
+                          ? 'bg-[#00851B] text-white shadow-xs'
+                          : 'bg-white border border-[#E1E7E1] text-[#4B554D]'
                       }`}
                     >
                       0{faq.id}
@@ -147,10 +150,11 @@ export const FaqAccordion: React.FC = () => {
                   </div>
 
                   <div
-                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-all ${
+                    aria-hidden="true"
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 transition-all ${
                       isOpen
-                        ? 'bg-[#E8F8EC] text-[#008F25] rotate-180'
-                        : 'bg-white border border-[#E1E7E1] text-[#646B65] hover:text-[#111111]'
+                        ? 'bg-[#E8F8EC] text-[#007A1F] rotate-180'
+                        : 'bg-white border border-[#E1E7E1] text-[#4B554D]'
                     }`}
                   >
                     <ChevronDown className="w-4 h-4 stroke-[2.2]" />
@@ -158,12 +162,13 @@ export const FaqAccordion: React.FC = () => {
                 </button>
 
                 <div
+                  id={panelId}
                   className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
                     isOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
                   }`}
                 >
                   <div className="overflow-hidden">
-                    <div className="px-5 sm:px-6 pb-5 sm:pb-6 pt-1 text-xs sm:text-sm text-[#646B65] leading-relaxed border-t border-[#E1E7E1]/80">
+                    <div className="px-4 sm:px-6 pb-5 sm:pb-6 pt-3 text-sm sm:text-[15px] text-[#4B554D] leading-relaxed border-t border-[#E1E7E1]/80">
                       <p>{faq.answer}</p>
                     </div>
                   </div>
@@ -174,16 +179,16 @@ export const FaqAccordion: React.FC = () => {
         </div>
 
         {/* Bottom Support Banner */}
-        <div className="mt-12 p-6 rounded-2xl bg-[#F7F8F7] border border-[#E1E7E1] flex flex-col sm:flex-row items-center justify-between gap-4">
+        <div className="mt-10 sm:mt-12 p-5 sm:p-6 rounded-2xl bg-[#F7F8F7] border border-[#E1E7E1] flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="space-y-1 text-center sm:text-left">
-            <h4 className="text-sm font-bold text-[#111111]">Still have questions about printer setup?</h4>
-            <p className="text-xs text-[#646B65]">Our technical support team helps you connect and test your printers in under 10 minutes.</p>
+            <h3 className="text-base font-bold text-[#111111]">Still have questions about printer setup?</h3>
+            <p className="text-sm text-[#4B554D]">Our technical support team helps you connect and test your printers in under 10 minutes.</p>
           </div>
           <a
             href="mailto:support@easytoprint.in"
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-[#E1E7E1] hover:border-[#00B32D] text-xs font-bold text-[#111111] hover:text-[#00B32D] shadow-2xs transition-colors shrink-0"
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-white border border-[#E1E7E1] hover:border-[#00851B] text-sm font-bold text-[#111111] hover:text-[#007A1F] shadow-2xs transition-colors shrink-0 w-full sm:w-auto"
           >
-            <Mail className="w-4 h-4 text-[#00B32D]" />
+            <Mail className="w-4 h-4 text-[#00851B]" aria-hidden="true" />
             <span>Contact Technical Support</span>
           </a>
         </div>

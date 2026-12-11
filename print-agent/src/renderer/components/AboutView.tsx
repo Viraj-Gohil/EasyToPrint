@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { AgentConfig, AgentConnectionStatus } from '../types/agent';
+import { AgentConfig, AgentConnectionStatus, UpdaterStateSnapshot } from '../types/agent';
 import {
   RefreshCw,
   Check,
@@ -10,7 +10,10 @@ import {
   Copy,
   ExternalLink,
   Store,
-  X
+  X,
+  Download,
+  AlertTriangle,
+  ShieldCheck
 } from 'lucide-react';
 import packageMetadata from '../../../package.json';
 import { normalizeAgentServerUrl } from '../../shared/agentDomainConfig';
@@ -43,8 +46,7 @@ export const AboutView: React.FC<AboutViewProps> = ({
   onNavigate,
   serverUrl
 }) => {
-  const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'latest' | 'error'>('idle');
-  const [lastCheckTime, setLastCheckTime] = useState<string>('Today at ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+  const [updaterState, setUpdaterState] = useState<UpdaterStateSnapshot | null>(null);
   const [showReleaseNotes, setShowReleaseNotes] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -53,35 +55,85 @@ export const AboutView: React.FC<AboutViewProps> = ({
 
   useEffect(() => {
     let mounted = true;
-    const fetchHealth = async () => {
+    const fetchInitial = async () => {
       try {
         if (typeof window !== 'undefined' && window.electronAgentAPI?.getSystemHealth) {
           const report = await window.electronAgentAPI.getSystemHealth();
           if (mounted && report) setSystemHealth(report);
         }
+        if (typeof window !== 'undefined' && window.electronAgentAPI?.getUpdaterState) {
+          const snapshot = await window.electronAgentAPI.getUpdaterState();
+          if (mounted && snapshot) setUpdaterState(snapshot);
+        }
       } catch {
         // Safe silent fallback
       }
     };
-    fetchHealth();
+    fetchInitial();
+
+    const unsubscribeUpdater = window.electronAgentAPI?.onUpdaterChanged?.((snapshot) => {
+      if (mounted) setUpdaterState(snapshot);
+    });
+
     return () => {
       mounted = false;
+      unsubscribeUpdater?.();
     };
   }, []);
 
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage((prev) => (prev === msg ? null : prev)), 4500);
+  };
+
   const handleCheckForUpdates = async () => {
-    if (updateStatus === 'checking') return;
-    setUpdateStatus('checking');
+    if (updaterState?.status === 'CHECKING' || updaterState?.status === 'DOWNLOADING') return;
+    if (!window.electronAgentAPI?.checkForUpdates) {
+      showToast('Auto-updater is only available inside the installed EasyToPrint Windows Desktop Agent.');
+      return;
+    }
     try {
-      await new Promise((resolve) => setTimeout(resolve, 1400));
-      setUpdateStatus('latest');
-      setLastCheckTime('Just now');
-      setToastMessage(`You are running the latest version (v${packageMetadata.version || '1.4.2'}) of EasyToPrint Agent.`);
-      setTimeout(() => setToastMessage(null), 3500);
-    } catch {
-      setUpdateStatus('error');
-      setToastMessage('Failed to connect to EasyToPrint update server.');
-      setTimeout(() => setToastMessage(null), 3500);
+      const snapshot = await window.electronAgentAPI.checkForUpdates();
+      setUpdaterState(snapshot);
+      if (snapshot.status === 'UP_TO_DATE') {
+        showToast(`You are running the latest version (v${snapshot.currentVersion}) of EasyToPrint Agent.`);
+      } else if (snapshot.status === 'UPDATE_AVAILABLE') {
+        showToast(`New verified release v${snapshot.latestVersion} is available to download.`);
+      } else if (snapshot.status === 'ERROR') {
+        showToast(snapshot.errorMessage || 'Unable to verify updates from EasyToPrint release server.');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to connect to EasyToPrint update server.');
+    }
+  };
+
+  const handleDownloadUpdate = async () => {
+    if (!window.electronAgentAPI?.downloadUpdate) return;
+    try {
+      const snapshot = await window.electronAgentAPI.downloadUpdate();
+      setUpdaterState(snapshot);
+      if (snapshot.status === 'READY_TO_INSTALL') {
+        showToast(`Update v${snapshot.latestVersion} downloaded and SHA-512 verified. Ready to install.`);
+      } else if (snapshot.status === 'ERROR') {
+        showToast(snapshot.errorMessage || 'Update download or integrity check failed.');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to download update package.');
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!window.electronAgentAPI?.installUpdate) return;
+    try {
+      const snapshot = await window.electronAgentAPI.installUpdate();
+      setUpdaterState(snapshot);
+      if (snapshot.status === 'DEFERRED_PRINTING') {
+        showToast(snapshot.deferredReason || 'Update deferred until active print jobs finish.');
+      } else if (snapshot.status === 'ERROR') {
+        showToast(snapshot.errorMessage || 'Unable to start installer.');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to start verified installer.');
     }
   };
 
@@ -247,33 +299,92 @@ export const AboutView: React.FC<AboutViewProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 p-4 rounded-xl bg-[#F7F8F7] dark:bg-slate-900 border border-[#E1E7E1] dark:border-slate-800 text-xs">
           <div>
             <span className="text-[#646B65] dark:text-slate-400 text-[11px] block font-medium">Installed Version</span>
-            <span className="font-mono font-bold text-[#111111] dark:text-slate-200 mt-0.5 block">v{appVersion}</span>
+            <span className="font-mono font-bold text-[#111111] dark:text-slate-200 mt-0.5 block">
+              v{updaterState?.currentVersion || appVersion}
+            </span>
           </div>
           <div>
             <span className="text-[#646B65] dark:text-slate-400 text-[11px] block font-medium">Release Channel</span>
-            <span className="font-bold text-[#008F25] dark:text-emerald-400 mt-0.5 block">Stable (Production)</span>
+            <span className="font-bold text-[#008F25] dark:text-emerald-400 mt-0.5 block">Stable (Signed HTTPS)</span>
           </div>
           <div>
             <span className="text-[#646B65] dark:text-slate-400 text-[11px] block font-medium">Latest Available</span>
-            <span className="font-mono font-bold text-[#111111] dark:text-slate-200 mt-0.5 block">v{appVersion}</span>
+            <span className="font-mono font-bold text-[#111111] dark:text-slate-200 mt-0.5 block">
+              {updaterState?.latestVersion ? `v${updaterState.latestVersion}` : 'Not checked'}
+            </span>
           </div>
           <div>
             <span className="text-[#646B65] dark:text-slate-400 text-[11px] block font-medium">Last Checked</span>
-            <span className="font-medium text-[#111111] dark:text-slate-300 mt-0.5 block">{lastCheckTime}</span>
+            <span className="font-medium text-[#111111] dark:text-slate-300 mt-0.5 block">
+              {updaterState?.lastCheckedAt
+                ? new Date(updaterState.lastCheckedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                : 'Not checked yet'}
+            </span>
           </div>
         </div>
 
+        {updaterState?.status === 'DOWNLOADING' && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs font-medium text-[#111111] dark:text-slate-200">
+              <span>Downloading verified installer...</span>
+              <span className="font-mono">{updaterState.downloadProgress}%</span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-[#E1E7E1] dark:bg-slate-800 overflow-hidden">
+              <div
+                className="h-full bg-[#00B32D] transition-all duration-300"
+                style={{ width: `${Math.min(100, Math.max(0, updaterState.downloadProgress))}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {updaterState?.status === 'DEFERRED_PRINTING' && (
+          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{updaterState.deferredReason || 'Active print jobs are running. Update installation is deferred until printing finishes.'}</span>
+          </div>
+        )}
+
+        {updaterState?.status === 'ERROR' && updaterState.errorMessage && (
+          <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{updaterState.errorMessage}</span>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleCheckForUpdates}
-              disabled={updateStatus === 'checking'}
+              disabled={updaterState?.status === 'CHECKING' || updaterState?.status === 'DOWNLOADING' || updaterState?.status === 'VERIFYING'}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#00B32D] hover:bg-[#008F25] transition-colors cursor-pointer shadow-xs disabled:opacity-50"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${updateStatus === 'checking' ? 'animate-spin' : ''}`} />
-              <span>{updateStatus === 'checking' ? 'Checking for updates...' : 'Check for Updates'}</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${updaterState?.status === 'CHECKING' ? 'animate-spin' : ''}`} />
+              <span>{updaterState?.status === 'CHECKING' ? 'Checking for updates...' : 'Check for Updates'}</span>
             </button>
+
+            {updaterState?.status === 'UPDATE_AVAILABLE' && (
+              <button
+                type="button"
+                onClick={handleDownloadUpdate}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#080808] hover:bg-slate-800 transition-colors cursor-pointer shadow-xs"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download v{updaterState.latestVersion}</span>
+              </button>
+            )}
+
+            {updaterState?.status === 'READY_TO_INSTALL' && (
+              <button
+                type="button"
+                onClick={handleInstallUpdate}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold text-white bg-[#008F25] hover:bg-[#00731E] transition-colors cursor-pointer shadow-xs"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Install Verified Update &amp; Restart</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -285,7 +396,7 @@ export const AboutView: React.FC<AboutViewProps> = ({
             </button>
           </div>
 
-          {updateStatus === 'latest' && (
+          {updaterState?.status === 'UP_TO_DATE' && (
             <span className="text-xs font-semibold text-[#008F25] dark:text-emerald-400 flex items-center gap-1.5">
               <Check className="w-4 h-4 text-[#00B32D]" />
               Latest release installed

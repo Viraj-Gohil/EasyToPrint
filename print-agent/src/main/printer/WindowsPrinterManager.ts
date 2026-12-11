@@ -310,7 +310,15 @@ export class WindowsPrinterManager {
     tempFilePath: string,
     targetPrinterName?: string,
     timeoutMs = 30000
-  ): Promise<{ success: boolean; submitted: boolean; spoolerJobId?: string | number; error?: string }> {
+  ): Promise<{
+    success: boolean;
+    submitted: boolean;
+    spoolerJobId?: string | number;
+    spoolerOutcome?: import('./types/printing.js').SpoolerOutcome;
+    pagesPrinted?: number;
+    spoolerEvidence?: string;
+    error?: string;
+  }> {
     if (this.cachedPrinters.length === 0) {
       await this.discoverPrinters(null, true);
     }
@@ -364,6 +372,9 @@ export class WindowsPrinterManager {
       success: printResult.success,
       submitted: printResult.submitted,
       spoolerJobId: printResult.spoolerJobId,
+      spoolerOutcome: printResult.spoolerOutcome,
+      pagesPrinted: printResult.pagesPrinted,
+      spoolerEvidence: printResult.spoolerEvidence,
       error: printResult.error
     };
   }

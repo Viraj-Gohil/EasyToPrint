@@ -314,31 +314,69 @@ export class PDFPrintEngine {
 
       request.onProgress?.('SPOOLER_TRACKING', 85);
 
-      // Track active spooler despooling (non-blocking verification)
+      // P1-13: Track real Windows Print Spooler job & hardware state
+      let spoolerOutcome: import('../types/printing.js').SpoolerOutcome = 'NEEDS_CONFIRMATION';
+      let spoolerJobId: string | number | undefined = nativeResult.spoolerJobId;
+      let pagesPrinted: number | undefined;
+      let spoolerEvidence: string | undefined;
+
       try {
         const spoolerCheck = await spoolerMonitor.trackJobUntilDespooled(
           request.printerName,
-          Math.min(20000, request.timeoutMs || 20000)
+          Math.min(25000, request.timeoutMs || 25000),
+          1200,
+          nativeResult.spoolerJobId
         );
 
-        if (spoolerCheck.error) {
-          logger.warn('SPOOLER', `Spooler monitor flagged error after submission for "${request.printerName}": ${spoolerCheck.error}`);
+        spoolerOutcome = spoolerCheck.outcome;
+        spoolerJobId = spoolerCheck.spoolerJobId ?? nativeResult.spoolerJobId;
+        pagesPrinted = spoolerCheck.pagesPrinted;
+        spoolerEvidence = spoolerCheck.evidence;
+
+        if (spoolerCheck.outcome === 'FAILED') {
+          logger.error('SPOOLER', `Spooler monitor detected error after submission for "${request.printerName}": ${spoolerCheck.error}`);
+          return {
+            success: false,
+            submitted: true,
+            jobId: request.jobId,
+            printerName: request.printerName,
+            format: 'PDF',
+            totalPages: pagesToRender.length,
+            copies: request.copies || 1,
+            spoolerJobId,
+            spoolerOutcome: 'FAILED',
+            pagesPrinted,
+            spoolerEvidence,
+            errorCode: 'SPOOLER_ERROR',
+            errorMessage: spoolerCheck.error || 'Windows Print Spooler reported a printer or job error.',
+            executionDurationMs: Date.now() - startTime,
+            stageReached: 'SUBMITTED'
+          };
+        }
+
+        if (spoolerCheck.outcome === 'NEEDS_CONFIRMATION' || spoolerCheck.outcome === 'UNKNOWN') {
+          logger.warn('SPOOLER', `Spooler tracking for "${request.printerName}" requires operator confirmation (${spoolerCheck.outcome}): ${spoolerCheck.evidence}`);
         }
       } catch (monitorErr: any) {
-        logger.warn('SPOOLER', `Non-critical spooler monitoring notice for "${request.printerName}": ${monitorErr?.message || monitorErr}`);
+        spoolerOutcome = 'UNKNOWN';
+        spoolerEvidence = `Spooler monitor query failed after submission: ${monitorErr?.message || monitorErr}`;
+        logger.warn('SPOOLER', `Spooler monitoring error for "${request.printerName}": ${monitorErr?.message || monitorErr}`);
       }
 
       request.onProgress?.('SPOOLER_TRACKING', 100);
 
       return {
-        success: true,
+        success: spoolerOutcome === 'COMPLETED',
         submitted: true,
         jobId: request.jobId,
         printerName: request.printerName,
         format: 'PDF',
         totalPages: pagesToRender.length,
         copies: request.copies || 1,
-        spoolerJobId: nativeResult.spoolerJobId,
+        spoolerJobId,
+        spoolerOutcome,
+        pagesPrinted,
+        spoolerEvidence,
         executionDurationMs: Date.now() - startTime,
         stageReached: 'SPOOLED'
       };

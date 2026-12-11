@@ -9,6 +9,8 @@
 
 export const OFFICIAL_SITE_URL = 'https://easytoprint.app';
 export const OFFICIAL_HOSTNAME = 'easytoprint.app';
+export const OFFICIAL_API_URL = 'https://api.easytoprint.app';
+export const OFFICIAL_API_HOSTNAME = 'api.easytoprint.app';
 
 export const PREVIOUS_PRODUCTION_DOMAIN = 'easytoprint.devpixel.space';
 export const PREVIOUS_PRODUCTION_URL = 'https://easytoprint.devpixel.space';
@@ -27,16 +29,15 @@ export const LEGACY_REDIRECT_HOSTS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Legacy origins temporarily kept in CORS/CSRF allowlists during the cutover window
- * so active sessions, redirects, and previously installed clients transition smoothly.
+ * Origins allowed in CORS/CSRF allowlists for split frontend/backend production hosting
+ * (https://easytoprint.app -> https://api.easytoprint.app) and legacy domain cutover.
  */
 export const TRANSITION_ALLOWED_ORIGINS: readonly string[] = [
   'https://easytoprint.app',
   'https://www.easytoprint.app',
+  'https://api.easytoprint.app',
   'https://easytoprint.devpixel.space',
-  'http://easytoprint.devpixel.space',
-  'https://printflow.devpixel.space',
-  'http://printflow.devpixel.space'
+  'https://printflow.devpixel.space'
 ];
 
 function readAppBaseUrlEnv(): string {
@@ -71,7 +72,16 @@ export function normalizeOriginUrl(rawUrl: string | undefined | null, fallback =
  * Reads ONLY the existing `APP_BASE_URL` environment variable.
  */
 export function getCanonicalSiteUrl(): string {
-  return normalizeOriginUrl(readAppBaseUrlEnv(), OFFICIAL_SITE_URL);
+  const resolved = normalizeOriginUrl(readAppBaseUrlEnv(), OFFICIAL_SITE_URL);
+  try {
+    const hostname = new URL(resolved).hostname.toLowerCase();
+    if (LEGACY_REDIRECT_HOSTS.has(hostname)) {
+      return OFFICIAL_SITE_URL;
+    }
+  } catch {
+    return OFFICIAL_SITE_URL;
+  }
+  return resolved;
 }
 
 /**
@@ -127,7 +137,7 @@ export function getActiveRazorpayWebhookUrl(): string {
  * Returns the target Razorpay webhook endpoint on the official domain (for post-verification cutover).
  */
 export function getRecommendedRazorpayWebhookUrl(): string {
-  return `${getCanonicalSiteUrl()}/api/payment/webhook`;
+  return `${OFFICIAL_API_URL}/api/payment/webhook`;
 }
 
 /**

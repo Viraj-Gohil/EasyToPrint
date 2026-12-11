@@ -11,39 +11,39 @@ export const Footer: React.FC = () => {
   };
 
   return (
-    <footer className="bg-white border-t border-[#E1E7E1] text-[#646B65] text-sm font-['Manrope',sans-serif]">
+    <footer className="bg-white border-t border-[#E1E7E1] text-[#4B554D] text-sm font-['Manrope',sans-serif]">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16">
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-x-6 gap-y-10 md:gap-10 lg:gap-12">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-x-6 gap-y-10 md:gap-10 lg:gap-12">
           {/* Brand & Purpose */}
-          <div className="col-span-2 space-y-4">
+          <div className="sm:col-span-2 space-y-4">
             <a href="/" onClick={handleLink('/')} className="inline-flex items-center gap-2">
-              <div className="w-8 h-8 rounded-xl bg-[#E8F8EC] text-[#00B32D] flex items-center justify-center shrink-0 border border-[#A7F3D0]/70">
-                <Printer className="w-4.5 h-4.5 text-[#00B32D]" />
+              <div className="w-8 h-8 rounded-xl bg-[#E8F8EC] text-[#00851B] flex items-center justify-center shrink-0 border border-[#A7F3D0]/70">
+                <Printer className="w-4.5 h-4.5 text-[#00851B]" aria-hidden="true" />
               </div>
               <span className="font-extrabold text-lg text-[#111111] tracking-tight font-['Manrope',sans-serif]">
-                Easy<span className="text-[#00B32D]">To</span>Print
+                Easy<span className="text-[#00851B]">To</span>Print
               </span>
             </a>
-            <p className="text-xs text-[#646B65] leading-relaxed max-w-sm">
+            <p className="text-sm text-[#4B554D] leading-relaxed max-w-sm">
               EasyToPrint helps printing and Xerox businesses in India manage QR-based print orders, accept instant UPI payments, and automate Windows desktop printing from one platform.
             </p>
-            <div className="pt-2 flex items-center gap-2 text-xs text-[#646B65]">
-              <Shield className="w-3.5 h-3.5 text-[#00B32D]" />
+            <div className="pt-1 flex items-center gap-2 text-xs text-[#4B554D]">
+              <Shield className="w-3.5 h-3.5 text-[#00851B] shrink-0" aria-hidden="true" />
               <span>Windows Desktop Print Agent &amp; Cloud Order Queue</span>
             </div>
           </div>
 
           {/* Product & Solutions Links */}
-          <div className="space-y-3.5">
-            <h2 className="text-xs font-bold text-[#111111] uppercase tracking-wider">
+          <nav aria-label="Solutions navigation" className="space-y-3">
+            <p className="text-xs font-bold text-[#111111] uppercase tracking-wider">
               Solutions
-            </h2>
-            <ul className="space-y-2.5 text-xs">
+            </p>
+            <ul className="space-y-1 text-sm">
               <li>
                 <a
                   href="/print-shop-management-software"
                   onClick={handleLink('/print-shop-management-software')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left block"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left block py-1.5"
                 >
                   Print Shop Software
                 </a>
@@ -52,7 +52,7 @@ export const Footer: React.FC = () => {
                 <a
                   href="/xerox-shop-management-software"
                   onClick={handleLink('/xerox-shop-management-software')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left block"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left block py-1.5"
                 >
                   Xerox Shop Software
                 </a>
@@ -61,7 +61,7 @@ export const Footer: React.FC = () => {
                 <a
                   href="/qr-code-printing-orders"
                   onClick={handleLink('/qr-code-printing-orders')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left block"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left block py-1.5"
                 >
                   QR Code Printing Orders
                 </a>
@@ -70,7 +70,7 @@ export const Footer: React.FC = () => {
                 <a
                   href="/online-print-order-management"
                   onClick={handleLink('/online-print-order-management')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left block"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left block py-1.5"
                 >
                   Online Print Orders
                 </a>
@@ -79,7 +79,7 @@ export const Footer: React.FC = () => {
                 <a
                   href="/print-job-automation"
                   onClick={handleLink('/print-job-automation')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left block"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left block py-1.5"
                 >
                   Print Job Automation
                 </a>
@@ -88,25 +88,25 @@ export const Footer: React.FC = () => {
                 <a
                   href="/print-agent-software"
                   onClick={handleLink('/print-agent-software')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left block"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left block py-1.5"
                 >
                   Windows Print Agent
                 </a>
               </li>
             </ul>
-          </div>
+          </nav>
 
           {/* Company & Resources */}
-          <div className="space-y-3.5">
-            <h2 className="text-xs font-bold text-[#111111] uppercase tracking-wider">
+          <nav aria-label="Platform navigation" className="space-y-3">
+            <p className="text-xs font-bold text-[#111111] uppercase tracking-wider">
               Platform
-            </h2>
-            <ul className="space-y-2.5 text-xs">
+            </p>
+            <ul className="space-y-1 text-sm">
               <li>
                 <a
                   href="/features"
                   onClick={handleLink('/features')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left block"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left block py-1.5"
                 >
                   All Features
                 </a>
@@ -115,7 +115,7 @@ export const Footer: React.FC = () => {
                 <a
                   href="/how-it-works"
                   onClick={handleLink('/how-it-works')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left block"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left block py-1.5"
                 >
                   How It Works
                 </a>
@@ -124,7 +124,7 @@ export const Footer: React.FC = () => {
                 <a
                   href="/pricing"
                   onClick={handleLink('/pricing')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left block"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left block py-1.5"
                 >
                   Pricing Plans
                 </a>
@@ -133,7 +133,7 @@ export const Footer: React.FC = () => {
                 <a
                   href="/blog"
                   onClick={handleLink('/blog')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left block"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left block py-1.5"
                 >
                   Print Shop Guides &amp; Blog
                 </a>
@@ -142,7 +142,7 @@ export const Footer: React.FC = () => {
                 <a
                   href="/about"
                   onClick={handleLink('/about')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left block"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left block py-1.5"
                 >
                   About Us
                 </a>
@@ -151,25 +151,25 @@ export const Footer: React.FC = () => {
                 <a
                   href="/faq"
                   onClick={handleLink('/faq')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left block"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left block py-1.5"
                 >
                   FAQs
                 </a>
               </li>
             </ul>
-          </div>
+          </nav>
 
           {/* Legal & Support Links */}
-          <div className="space-y-3.5">
-            <h2 className="text-xs font-bold text-[#111111] uppercase tracking-wider">
+          <nav aria-label="Legal and support navigation" className="space-y-3">
+            <p className="text-xs font-bold text-[#111111] uppercase tracking-wider">
               Legal &amp; Support
-            </h2>
-            <ul className="space-y-2.5 text-xs">
+            </p>
+            <ul className="space-y-1 text-sm">
               <li>
                 <a
                   href="/contact"
                   onClick={handleLink('/contact')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left block"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left block py-1.5"
                 >
                   Contact Support
                 </a>
@@ -178,7 +178,7 @@ export const Footer: React.FC = () => {
                 <a
                   href="/privacy"
                   onClick={handleLink('/privacy')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left block"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left block py-1.5"
                 >
                   Privacy Policy
                 </a>
@@ -187,7 +187,7 @@ export const Footer: React.FC = () => {
                 <a
                   href="/terms"
                   onClick={handleLink('/terms')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left block"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left block py-1.5"
                 >
                   Terms of Service
                 </a>
@@ -196,7 +196,7 @@ export const Footer: React.FC = () => {
                 <a
                   href="/refund-policy"
                   onClick={handleLink('/refund-policy')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left block"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left block py-1.5"
                 >
                   Refund Policy
                 </a>
@@ -206,20 +206,20 @@ export const Footer: React.FC = () => {
                   href="/track-print"
                   rel="nofollow"
                   onClick={handleLink('/track-print')}
-                  className="hover:text-[#00B32D] transition-colors cursor-pointer text-left flex items-center gap-1"
+                  className="hover:text-[#00851B] transition-colors cursor-pointer text-left flex items-center gap-1 py-1.5"
                 >
                   <span>Track Customer Order</span>
-                  <ArrowUpRight className="w-3 h-3 text-[#00B32D]" />
+                  <ArrowUpRight className="w-3.5 h-3.5 text-[#00851B]" aria-hidden="true" />
                 </a>
               </li>
             </ul>
-          </div>
+          </nav>
         </div>
 
         {/* Bottom Bar */}
-        <div className="mt-12 pt-6 border-t border-[#E1E7E1] flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#646B65]">
+        <div className="mt-12 pt-6 border-t border-[#E1E7E1] flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#4B554D]">
           <p>© 2026 EasyToPrint. All rights reserved.</p>
-          <div className="flex items-center gap-6 text-xs">
+          <div className="flex items-center gap-6 text-xs text-center sm:text-right">
             <span className="text-[#111111] font-semibold">Print Shop Management &amp; Automation Software for India</span>
           </div>
         </div>

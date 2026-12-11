@@ -35,6 +35,9 @@ export interface PrintExecutionResult {
   error?: string;
   jobId?: string;
   spoolerJobId?: string | number;
+  spoolerOutcome?: import('../types/printing.js').SpoolerOutcome;
+  pagesPrinted?: number;
+  spoolerEvidence?: string;
   adapterName: string;
 }
 

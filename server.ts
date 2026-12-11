@@ -1,6 +1,7 @@
 import express, { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import crypto from 'crypto';
 import zlib from 'zlib';
 import dotenv from 'dotenv';
@@ -58,6 +59,9 @@ import {
   destroySecureSession,
   destroyAllSessionsForUser,
   enforceServerAuthorization,
+  resolvePersistentSigningSecrets,
+  assertProductionSigningSecretsConfigured,
+  getSessionCookieOptions,
   ServerSession,
   logger,
   deepRedact,
@@ -137,11 +141,26 @@ import {
   reserveStorageQuota,
   commitStorageUpload,
   releaseStorageReservation,
-  releaseStorageUsage
+  releaseStorageUsage,
+  assertProductionDatabaseConfigured,
+  persistDurableUserSession,
+  getDurableUserSession,
+  touchDurableUserSession,
+  revokeDurableUserSession,
+  revokeAllDurableSessionsForUser,
+  getDurableUserSessionCutoff,
+  persistRevokedJwtToken,
+  isJwtTokenRevokedDurable,
+  saveDurableUserMfaCredential,
+  getDurableUserMfaCredential,
+  updateDurableUserMfaRecoveryCodes,
+  consumePersistentRateLimit,
+  purgeExpiredRateLimitBuckets
 } from './src/db/paymentStorage';
 import {
   maskKeyId,
-  validateKeyFormat
+  validateKeyFormat,
+  assertProductionEncryptionKeyConfigured
 } from './src/lib/crypto/credentialCrypto';
 import {
   getBusinessRepository,
@@ -149,7 +168,9 @@ import {
   getPaymentRepository,
   isSharedPoolConfigured,
   requireSharedPool,
-  closeSharedPool
+  closeSharedPool,
+  getSharedPoolStats,
+  assertProductionSharedPoolConfigured
 } from './src/db/repositoryFactory';
 import {
   generateUniqueShopCode,
@@ -158,7 +179,7 @@ import {
   normalizeShopCode
 } from './src/lib/shopCodeService';
 import type { FilePrintConfig } from './src/db/guestCheckoutRepository';
-import { inspectDocument } from './src/lib/documentInspector';
+import { inspectDocument, inspectDocumentAsync } from './src/lib/documentInspector';
 import { getStorageProvider, buildObjectPath } from './src/lib/storage/supabaseStorage';
 import {
   executeMidnightStorageCleanup,
@@ -188,19 +209,32 @@ app.set(
 );
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
-// Security configuration
-const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex');
-const CSRF_SECRET = process.env.CSRF_SECRET || crypto.randomBytes(32).toString('hex');
-const STORAGE_SIGN_SECRET = process.env.STORAGE_SIGN_SECRET || crypto.randomBytes(32).toString('hex');
+// Security configuration: fail fast in production if required persistent secrets or DB/encryption keys are absent
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+if (IS_PRODUCTION) {
+  assertProductionDatabaseConfigured();
+  assertProductionSharedPoolConfigured();
+  assertProductionEncryptionKeyConfigured();
+  assertProductionSigningSecretsConfigured();
+}
+
+const SIGNING_SECRETS = resolvePersistentSigningSecrets();
+const JWT_SECRET = SIGNING_SECRETS.jwtSecret;
+const CSRF_SECRET = SIGNING_SECRETS.csrfSecret;
+const STORAGE_SIGN_SECRET = SIGNING_SECRETS.storageSignSecret;
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'etp.ctrl9x4k@easytoprint.in').trim().toLowerCase();
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'K9#mP4$vX8!qL2@zR7&nW5';
-const envOrigins = (process.env.APP_BASE_URL || '')
-  .split(',')
+const envOrigins = [
+  ...(process.env.APP_BASE_URL || '').split(','),
+  ...(process.env.CORS_ALLOWED_ORIGINS || '').split(',')
+]
   .map((o) => o.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
 const ALLOWED_ORIGINS = Array.from(new Set([
   getCanonicalSiteUrl(),
+  'https://easytoprint.app',
+  'https://www.easytoprint.app',
+  'https://api.easytoprint.app',
   ...TRANSITION_ALLOWED_ORIGINS,
   ...envOrigins
 ]));
@@ -211,35 +245,26 @@ const ALLOWED_ORIGINS = Array.from(new Set([
 app.use((req: Request, res: Response, next: NextFunction) => {
   const origin = req.headers.origin as string | undefined;
   const host = (req.headers['x-forwarded-host'] as string) || (req.headers.host as string | undefined);
-  const reqPath = req.path || '';
-  const isStatelessCustomerOrPaymentRoute =
-    reqPath === '/api/create-order' ||
-    reqPath === '/api/verify-payment' ||
-    reqPath.startsWith('/api/payment/') ||
-    reqPath.startsWith('/api/customer/') ||
-    reqPath.startsWith('/api/orders/') ||
-    reqPath.startsWith('/api/public/');
 
-  if (origin && (isOriginAllowed(origin, host, ALLOWED_ORIGINS) || isStatelessCustomerOrPaymentRoute)) {
-    res.setHeader('Access-Control-Allow-Origin', origin === 'null' ? '*' : origin);
+  if (origin && isOriginAllowed(origin, host, ALLOWED_ORIGINS)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, PATCH, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, X-Requested-With, X-CSRF-Token, X-Session-Id, x-print-tracking-token, x-razorpay-signature, x-request-id, Accept, Origin'
+      'Content-Type, Authorization, X-Requested-With, X-CSRF-Token, X-Session-Id, x-shop-id, x-checkout-session-id, x-file-name, x-file-type, x-download-token, x-print-tracking-token, x-razorpay-signature, x-request-id, x-agent-id, x-agent-token, Accept, Origin'
     );
-    if (origin !== 'null') {
-      res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Max-Age', '86400');
+  } else if (req.method === 'OPTIONS') {
+    if (origin) {
+      res.setHeader('Vary', 'Origin');
+      return res.status(403).json({
+        success: false,
+        error: 'CORS policy blocked untrusted origin.'
+      });
     }
-    res.setHeader('Access-Control-Max-Age', '86400');
-  } else if (!origin && req.method === 'OPTIONS') {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, PATCH, OPTIONS');
-    res.setHeader(
-      'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, X-Requested-With, X-CSRF-Token, X-Session-Id, x-print-tracking-token, x-razorpay-signature, x-request-id, Accept, Origin'
-    );
-    res.setHeader('Access-Control-Max-Age', '86400');
+    return res.sendStatus(204);
   }
 
   if (req.method === 'OPTIONS') {
@@ -255,7 +280,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://api.razorpay.com https://*.razorpay.com https://cdnjs.cloudflare.com https://www.googletagmanager.com; worker-src 'self' blob: https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://*.razorpay.com https://easytoprint.app https://*.easytoprint.app https://easytoprint.devpixel.space https://www.google-analytics.com; connect-src 'self' https://easytoprint.app https://*.easytoprint.app https://easytoprint.devpixel.space https://*.run.app https://api.razorpay.com https://*.razorpay.com https://lumberjack.razorpay.com https://cdnjs.cloudflare.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com; frame-src 'self' https://api.razorpay.com https://*.razorpay.com https://checkout.razorpay.com; object-src 'none'; base-uri 'self'; form-action 'self';"
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://api.razorpay.com https://*.razorpay.com https://cdnjs.cloudflare.com https://www.googletagmanager.com; worker-src 'self' blob: https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://*.razorpay.com https://easytoprint.app https://*.easytoprint.app https://www.google-analytics.com; connect-src 'self' https://easytoprint.app https://api.easytoprint.app https://*.easytoprint.app https://*.run.app https://api.razorpay.com https://*.razorpay.com https://lumberjack.razorpay.com https://cdnjs.cloudflare.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com; frame-src 'self' https://api.razorpay.com https://*.razorpay.com https://checkout.razorpay.com; object-src 'none'; base-uri 'self'; form-action 'self';"
   );
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
@@ -266,9 +291,15 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
 
-  // Lightweight gzip compression for text/HTML/JSON/XML/SVG responses via res.send
+  // Lightweight gzip compression for text/HTML/JSON/XML/SVG responses via res.send (never buffer SSE streams)
   const acceptEncoding = String(req.headers['accept-encoding'] || '');
-  if (acceptEncoding.includes('gzip') && !req.path.includes('/file')) {
+  const acceptHeader = String(req.headers['accept'] || '');
+  if (
+    acceptEncoding.includes('gzip') &&
+    !req.path.includes('/file') &&
+    !req.path.includes('/stream') &&
+    !acceptHeader.includes('text/event-stream')
+  ) {
     const origSend = res.send.bind(res);
     res.send = function compressedSend(body?: any): Response {
       if (
@@ -426,6 +457,8 @@ interface RateLimitOptions {
   identifierMaxRequests?: number;
   message?: string;
   skip?: (req: Request) => boolean;
+  /** P1-12: Persist rate-limit buckets in PostgreSQL so auth/OTP/upload limits survive restarts */
+  persistent?: boolean;
 }
 const MAX_RATE_LIMIT_BUCKETS = 50_000;
 const ipRateLimits = new Map<string, RateLimitBucket>();
@@ -488,66 +521,98 @@ function consumeRateLimitBucket(
   };
 }
 
-function createRateLimiter(maxRequests: number | (() => number), windowMs = 60_000, options: RateLimitOptions = {}) {
-  return (req: Request, res: Response, next: NextFunction) => {
-    if (options.skip?.(req)) {
-      return next();
+async function consumeAdaptiveRateLimitBucket(
+  key: string,
+  maxRequests: number,
+  windowMs: number,
+  now: number,
+  persistent: boolean
+): Promise<{ allowed: boolean; remaining: number; resetAt: number; count: number }> {
+  if (persistent && isNeonDatabaseConfigured()) {
+    const pgResult = await consumePersistentRateLimit({
+      bucketKey: key,
+      limit: maxRequests,
+      windowMs
+    });
+    if (pgResult) {
+      return {
+        allowed: pgResult.allowed,
+        remaining: pgResult.remaining,
+        resetAt: pgResult.resetAtMs,
+        count: pgResult.count
+      };
     }
+  }
+  return consumeRateLimitBucket(key, maxRequests, windowMs, now);
+}
 
-    const resolvedMaxRequests = Math.max(1, typeof maxRequests === 'function' ? Number(maxRequests()) || 300 : maxRequests);
-    const ip = getClientIp(req);
-    const now = Date.now();
-    const bucketName = options.bucketKey || normalizeRateLimitPath(req.path);
-    const ipKey = `rl:ip:${bucketName}:${ip}`;
-    const ipResult = consumeRateLimitBucket(ipKey, resolvedMaxRequests, windowMs, now);
+function createRateLimiter(maxRequests: number | (() => number), windowMs = 60_000, options: RateLimitOptions = {}) {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if (options.skip?.(req)) {
+        return next();
+      }
 
-    let effectiveLimit = resolvedMaxRequests;
-    let effectiveRemaining = ipResult.remaining;
-    let effectiveResetAt = ipResult.resetAt;
-    let blocked = !ipResult.allowed;
+      const resolvedMaxRequests = Math.max(1, typeof maxRequests === 'function' ? Number(maxRequests()) || 300 : maxRequests);
+      const ip = getClientIp(req);
+      const now = Date.now();
+      const bucketName = options.bucketKey || normalizeRateLimitPath(req.path);
+      const usePersistent = Boolean(options.persistent);
+      const ipKey = `rl:ip:${bucketName}:${ip}`;
+      const ipResult = await consumeAdaptiveRateLimitBucket(ipKey, resolvedMaxRequests, windowMs, now, usePersistent);
 
-    if (options.identifierExtractor) {
-      const rawIdentifier = options.identifierExtractor(req);
-      const cleanIdentifier = typeof rawIdentifier === 'string' ? rawIdentifier.trim().toLowerCase() : '';
-      if (cleanIdentifier) {
-        const idLimit = options.identifierMaxRequests ?? resolvedMaxRequests;
-        const idKey = `rl:id:${bucketName}:${cleanIdentifier}`;
-        const idResult = consumeRateLimitBucket(idKey, idLimit, windowMs, now);
-        if (!idResult.allowed) {
-          blocked = true;
-          effectiveLimit = idLimit;
-          effectiveRemaining = 0;
-          effectiveResetAt = Math.max(effectiveResetAt, idResult.resetAt);
-        } else if (idResult.remaining < effectiveRemaining) {
-          effectiveRemaining = idResult.remaining;
+      let effectiveLimit = resolvedMaxRequests;
+      let effectiveRemaining = ipResult.remaining;
+      let effectiveResetAt = ipResult.resetAt;
+      let blocked = !ipResult.allowed;
+
+      if (options.identifierExtractor) {
+        const rawIdentifier = options.identifierExtractor(req);
+        const cleanIdentifier = typeof rawIdentifier === 'string' ? rawIdentifier.trim().toLowerCase() : '';
+        if (cleanIdentifier) {
+          const idLimit = options.identifierMaxRequests ?? resolvedMaxRequests;
+          const idKey = `rl:id:${bucketName}:${cleanIdentifier.slice(0, 120)}`;
+          const idResult = await consumeAdaptiveRateLimitBucket(idKey, idLimit, windowMs, now, usePersistent);
+          if (!idResult.allowed) {
+            blocked = true;
+            effectiveLimit = idLimit;
+            effectiveRemaining = 0;
+            effectiveResetAt = Math.max(effectiveResetAt, idResult.resetAt);
+          } else if (idResult.remaining < effectiveRemaining) {
+            effectiveRemaining = idResult.remaining;
+          }
         }
       }
+
+      const retryAfterMs = Math.max(1000, effectiveResetAt - now);
+      const retryAfterSeconds = Math.max(1, Math.ceil(retryAfterMs / 1000));
+      res.setHeader('X-RateLimit-Limit', String(effectiveLimit));
+      res.setHeader('X-RateLimit-Remaining', String(blocked ? 0 : effectiveRemaining));
+      res.setHeader('X-RateLimit-Reset', String(Math.ceil(effectiveResetAt / 1000)));
+
+      if (blocked) {
+        res.setHeader('Retry-After', String(retryAfterSeconds));
+        logger.warn('Rate limit exceeded', {
+          bucket: bucketName,
+          persistent: usePersistent,
+          ip,
+          method: req.method,
+          path: req.path,
+          retryAfterSeconds
+        });
+        return res.status(429).json({
+          success: false,
+          error: formatRetryWindowMessage(windowMs, options.message),
+          retryAfterMs,
+          retryAfterSeconds
+        });
+      }
+
+      return next();
+    } catch (err) {
+      logger.warn('Rate limiter internal error (allowing request safely)', { error: deepRedact(err) });
+      return next();
     }
-
-    const retryAfterMs = Math.max(1000, effectiveResetAt - now);
-    const retryAfterSeconds = Math.max(1, Math.ceil(retryAfterMs / 1000));
-    res.setHeader('X-RateLimit-Limit', String(effectiveLimit));
-    res.setHeader('X-RateLimit-Remaining', String(blocked ? 0 : effectiveRemaining));
-    res.setHeader('X-RateLimit-Reset', String(Math.ceil(effectiveResetAt / 1000)));
-
-    if (blocked) {
-      res.setHeader('Retry-After', String(retryAfterSeconds));
-      logger.warn('Rate limit exceeded', {
-        bucket: bucketName,
-        ip,
-        method: req.method,
-        path: req.path,
-        retryAfterSeconds
-      });
-      return res.status(429).json({
-        success: false,
-        error: formatRetryWindowMessage(windowMs, options.message),
-        retryAfterMs,
-        retryAfterSeconds
-      });
-    }
-
-    next();
   };
 }
 
@@ -556,18 +621,181 @@ app.use('/api', createRateLimiter(() => getCachedPlatformPoliciesSync().globalRa
   bucketKey: 'api-global',
   skip: (req) => {
     const p = normalizeRateLimitPath(req.path);
-    return p === '/health' || p === '/payment/webhook';
+    return p === '/health' || p === '/payment/webhook' || p === '/shop/queue/stream';
   }
 }));
 app.use('/api/admin', createRateLimiter(120, 60_000, { bucketKey: 'admin-api-general' }));
 
-// Clean up stale rate limits every 5 minutes
+// Clean up stale rate limits (both in-memory and PostgreSQL) every 5 minutes
 setInterval(() => {
   const now = Date.now();
   for (const [key, b] of ipRateLimits.entries()) {
     if (now >= b.resetAt) ipRateLimits.delete(key);
   }
-}, 300_000);
+  purgeExpiredRateLimitBuckets().catch(() => {});
+}, 300_000).unref();
+
+// ============================================================================
+// P1-11: REAL-TIME SHOP QUEUE SSE EVENT BUS (ZERO DB CONNECTIONS HELD OPEN)
+// ============================================================================
+const MAX_SSE_CLIENTS_PER_SHOP = 10;
+const MAX_SSE_CLIENTS_GLOBAL = 200;
+const shopQueueSseClients = new Map<string, Set<Response>>();
+
+function getTotalSseClientsCount(): number {
+  let count = 0;
+  for (const set of shopQueueSseClients.values()) {
+    count += set.size;
+  }
+  return count;
+}
+
+function emitShopQueueEvent(
+  shopId: string | undefined | null,
+  event: {
+    type: 'JOB_QUEUED' | 'JOB_UPDATED' | 'JOB_RECONCILED' | 'QUEUE_SYNC';
+    jobId?: string;
+    status?: string;
+    updatedAt?: string;
+  }
+): void {
+  if (!shopId) return;
+  const clients = shopQueueSseClients.get(shopId);
+  if (!clients || clients.size === 0) return;
+
+  const payload = JSON.stringify({
+    ...event,
+    shopId,
+    timestamp: event.updatedAt || new Date().toISOString()
+  });
+  const frame = `event: queue_update\ndata: ${payload}\n\n`;
+  for (const res of Array.from(clients)) {
+    try {
+      if (res.writableEnded || res.destroyed) {
+        clients.delete(res);
+        continue;
+      }
+      res.write(frame);
+    } catch {
+      clients.delete(res);
+    }
+  }
+  if (clients.size === 0) {
+    shopQueueSseClients.delete(shopId);
+  }
+}
+
+function closeAllShopQueueSseClients(): void {
+  for (const [, clients] of shopQueueSseClients.entries()) {
+    for (const res of clients) {
+      try {
+        res.end();
+      } catch {}
+    }
+  }
+  shopQueueSseClients.clear();
+}
+
+// ============================================================================
+// P1-12: UPLOAD SIZE PRE-VALIDATION & STREAMING BYTE-CAP MIDDLEWARE
+// ============================================================================
+function enforceUploadContentLengthLimit(mode: 'binary' | 'json') {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const rawLen = req.headers['content-length'];
+    if (!rawLen) return next();
+    const contentLength = Number(rawLen);
+    if (!Number.isFinite(contentLength) || contentLength < 0) return next();
+
+    const maxFileBytes = getEffectiveUploadMaxBytes();
+    // Base64 JSON expands binary payload by ~33.3% plus JSON metadata overhead (~256KB)
+    const maxAllowedBytes = mode === 'binary'
+      ? maxFileBytes
+      : Math.ceil(maxFileBytes * 1.38) + 256 * 1024;
+
+    if (contentLength > maxAllowedBytes) {
+      const maxMb = Math.round(maxFileBytes / (1024 * 1024));
+      return res.status(413).json({
+        success: false,
+        code: 'FILE_TOO_LARGE',
+        title: 'File Size Limit Exceeded',
+        message: `Uploaded file exceeds the ${maxMb} MB platform upload limit.`,
+        error: `Request payload exceeds the ${maxMb} MB maximum upload size limit.`
+      });
+    }
+    return next();
+  };
+}
+
+function readBoundedBinaryStream(req: Request, maxBytes: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    if (Buffer.isBuffer(req.body)) {
+      if (req.body.length > maxBytes) {
+        const err: any = new Error(`File exceeds maximum allowed upload limit of ${Math.round(maxBytes / (1024 * 1024))} MB.`);
+        err.code = 'FILE_TOO_LARGE';
+        err.statusCode = 413;
+        return reject(err);
+      }
+      return resolve(req.body);
+    }
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+
+    const cleanup = () => {
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('error', onError);
+      req.removeListener('aborted', onAborted);
+    };
+
+    const onData = (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        settled = true;
+        cleanup();
+        req.pause();
+        const err: any = new Error(`Uploaded file exceeds maximum allowed limit of ${Math.round(maxBytes / (1024 * 1024))} MB.`);
+        err.code = 'FILE_TOO_LARGE';
+        err.statusCode = 413;
+        reject(err);
+        return;
+      }
+      chunks.push(buf);
+    };
+
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(Buffer.concat(chunks, total));
+    };
+
+    const onError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onAborted = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const err: any = new Error('Upload stream aborted by client.');
+      err.code = 'UPLOAD_ABORTED';
+      err.statusCode = 499;
+      reject(err);
+    };
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onAborted);
+  });
+}
 
 // Register the SINGLE daily midnight IST (0 0 * * * Asia/Kolkata / 18:30 UTC previous day)
 // Supabase Storage auto-cleanup cron job (singleton — never registers duplicates).
@@ -630,6 +858,23 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     });
   }
 
+  // Cross-origin cookie CSRF defense (P0-05 / P0-06):
+  // If authenticated via HttpOnly session cookie (without Bearer token), require a non-simple
+  // CORS-preflighted header or JSON content-type so cross-site HTML forms cannot submit mutations.
+  const hasSessionCookie = Boolean(req.cookies?.printflow_session);
+  const hasBearerAuth = typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ');
+  if (IS_PRODUCTION && hasSessionCookie && !hasBearerAuth) {
+    const requestedWith = String(req.headers['x-requested-with'] || '');
+    const contentType = String(req.headers['content-type'] || '').toLowerCase();
+    const hasPreflightProof = Boolean(csrfHeader) || requestedWith.length > 0 || contentType.includes('application/json');
+    if (!hasPreflightProof) {
+      return res.status(403).json({
+        success: false,
+        error: 'Cross-Site Request Forgery (CSRF) blocked: Missing required request integrity header.'
+      });
+    }
+  }
+
   next();
 });
 
@@ -643,37 +888,77 @@ app.get('/api/csrf-token', createRateLimiter(60, 60_000, { bucketKey: 'csrf-toke
 // ============================================================================
 // 4. ROLE-BASED ACCESS CONTROL (RBAC) & SESSION AUTHORIZATION MIDDLEWARE
 // ============================================================================
-function authenticateUserSession(req: Request, _res: Response, next: NextFunction) {
+async function authenticateUserSession(req: Request, _res: Response, next: NextFunction) {
   const sessionCookie = req.cookies?.printflow_session;
   const authHeader = req.headers['authorization'] as string | undefined;
 
-  let verifiedUser: ServerSession | any = null;
+  let verifiedUser: ServerSession | null = null;
 
   // 1. Try secure HttpOnly signed session cookie (Production Browser Flow)
   if (sessionCookie) {
     const sessionResult = validateSecureSession(sessionCookie);
     if (sessionResult.valid && sessionResult.session) {
-      verifiedUser = sessionResult.session;
+      const candidate = sessionResult.session;
+      let isRevokedOrInvalid = false;
+
+      if (isNeonDatabaseConfigured()) {
+        const [durableSession, userCutoff] = await Promise.all([
+          getDurableUserSession(candidate.sessionId),
+          getDurableUserSessionCutoff(candidate.userId)
+        ]);
+        if (durableSession) {
+          if (durableSession.revokedAt || Date.now() > durableSession.expiresAt) {
+            isRevokedOrInvalid = true;
+          } else {
+            candidate.isMfaVerified = durableSession.isMfaVerified;
+            candidate.authScope = durableSession.authScope;
+          }
+        }
+        if (userCutoff && candidate.createdAt <= userCutoff) {
+          isRevokedOrInvalid = true;
+        }
+      }
+
+      if (!isRevokedOrInvalid) {
+        verifiedUser = candidate;
+      }
     }
   }
 
-  // 2. Try Bearer JWT Access Token (API & Mobile / Automation Flow)
+  // 2. Try Bearer JWT Access Token (API & Cross-Origin Fallback Flow)
   if (!verifiedUser && authHeader && authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice(7).trim();
     const jwtResult = verifyJwtAccessToken(token, JWT_SECRET);
     if (jwtResult.valid && jwtResult.payload) {
-      const memUser = jwtResult.payload.email ? IN_MEMORY_AUTH_USERS.get(jwtResult.payload.email.toLowerCase()) : undefined;
-      verifiedUser = {
-        sessionId: jwtResult.payload.jti,
-        userId: jwtResult.payload.sub,
-        email: jwtResult.payload.email || '',
-        role: jwtResult.payload.role as any,
-        shopId: jwtResult.payload.shopId,
-        fullName: jwtResult.payload.fullName || memUser?.fullName || (jwtResult.payload.role === 'ADMIN' ? 'Platform Super Admin' : 'Shop Owner'),
-        createdAt: jwtResult.payload.iat * 1000,
-        expiresAt: jwtResult.payload.exp * 1000,
-        lastActiveAt: Date.now()
-      };
+      const payload = jwtResult.payload;
+      let isRevoked = false;
+
+      if (isNeonDatabaseConfigured()) {
+        const [tokenRevoked, userCutoff] = await Promise.all([
+          isJwtTokenRevokedDurable(payload.jti),
+          getDurableUserSessionCutoff(payload.sub)
+        ]);
+        if (tokenRevoked || (userCutoff && payload.iat * 1000 <= userCutoff)) {
+          isRevoked = true;
+        }
+      }
+
+      if (!isRevoked) {
+        const memUser = !IS_PRODUCTION && payload.email ? IN_MEMORY_AUTH_USERS.get(payload.email.toLowerCase()) : undefined;
+        verifiedUser = {
+          sessionId: payload.jti,
+          userId: payload.sub,
+          email: payload.email || '',
+          role: payload.role as ServerSession['role'],
+          shopId: payload.shopId,
+          fullName: payload.fullName || memUser?.fullName || (payload.role === 'ADMIN' ? 'Platform Super Admin' : 'Shop Owner'),
+          isMfaVerified: Boolean(payload.isMfaVerified),
+          authScope: payload.authScope || 'FULL',
+          createdAt: payload.iat * 1000,
+          expiresAt: payload.exp * 1000,
+          lastActiveAt: Date.now()
+        };
+      }
     }
   }
 
@@ -685,7 +970,8 @@ app.use(authenticateUserSession);
 
 /**
  * Enforces Platform Super Admin role on the server.
- * Requires verified session where user.role === 'ADMIN'. Never trusts client headers.
+ * Requires verified session where user.role === 'ADMIN' and full MFA verification in production.
+ * Never trusts client headers.
  */
 function requireAdminRole(req: Request, res: Response, next: NextFunction) {
   const user = (req as any).authenticatedUser as ServerSession | undefined;
@@ -703,6 +989,22 @@ function requireAdminRole(req: Request, res: Response, next: NextFunction) {
       success: false,
       error: 'Unauthorized access. Platform Master Admin privileges are required for this action.',
       code: 'ADMIN_ROLE_REQUIRED'
+    });
+  }
+
+  if (user.authScope && user.authScope !== 'FULL') {
+    return res.status(403).json({
+      success: false,
+      error: 'Multi-factor authentication (MFA) verification is required to access Platform Admin APIs.',
+      code: 'ADMIN_MFA_REQUIRED'
+    });
+  }
+
+  if (IS_PRODUCTION && !user.isMfaVerified) {
+    return res.status(403).json({
+      success: false,
+      error: 'Multi-factor authentication (MFA) verification is mandatory for Super Admin access.',
+      code: 'ADMIN_MFA_REQUIRED'
     });
   }
 
@@ -1155,75 +1457,22 @@ interface LocalAuthUser {
   resetAuthTokenExpiresAt?: number | null;
 }
 
-const IN_MEMORY_AUTH_USERS = new Map<string, LocalAuthUser>([
-  [
-    'virajgohil245@gmail.com',
-    {
-      id: 'usr_viraj_245',
-      email: 'virajgohil245@gmail.com',
-      passwordHash: hashPassword('123456'),
-      fullName: 'Viraj Gohil',
-      phone: '9876543210',
-      role: 'SHOP_OWNER',
-      shopId: 'shop_viraj_245',
-      createdAt: new Date().toISOString()
-    }
-  ],
-  [
-    'vg@gmail.com',
-    {
-      id: 'usr_vg',
-      email: 'vg@gmail.com',
-      passwordHash: hashPassword('123456'),
-      fullName: 'viraj',
-      phone: '9876543210',
-      role: 'SHOP_OWNER',
-      shopId: 'shop_vg',
-      createdAt: new Date().toISOString()
-    }
-  ],
-  [
-    ADMIN_EMAIL,
-    {
-      id: 'usr_admin',
-      email: ADMIN_EMAIL,
-      passwordHash: hashPassword(ADMIN_PASSWORD),
-      fullName: 'Platform Super Admin',
-      phone: '9876543200',
-      role: 'ADMIN',
-      shopId: 'platform_admin',
-      createdAt: new Date().toISOString(),
-      failedAttempts: 0,
-      lockoutUntil: 0
-    }
-  ],
-  [
-    'vikram.royalcyber@gmail.com',
-    {
-      id: 'usr_vikram_demo',
-      email: 'vikram.royalcyber@gmail.com',
-      passwordHash: hashPassword('shop'),
-      fullName: 'Vikram Joshi',
-      phone: '9876543211',
-      role: 'SHOP_OWNER',
-      shopId: 'shop_royal_cyber',
-      createdAt: new Date().toISOString()
-    }
-  ],
-  [
-    'sunita.campusprints@gmail.com',
-    {
-      id: 'usr_sunita_demo',
-      email: 'sunita.campusprints@gmail.com',
-      passwordHash: hashPassword('shop'),
-      fullName: 'Sunita Rao',
-      phone: '9876543212',
-      role: 'SHOP_OWNER',
-      shopId: 'shop_campus_fast',
-      createdAt: new Date().toISOString()
-    }
-  ]
-]);
+// In-memory demo/dev registry: strictly EMPTY in production so mock credentials can never log in.
+const IN_MEMORY_AUTH_USERS = new Map<string, LocalAuthUser>();
+const ALLOW_DEV_IN_MEMORY_AUTH = !IS_PRODUCTION && process.env.ENABLE_DEV_DEMO_ACCOUNTS === 'true';
+
+if (ALLOW_DEV_IN_MEMORY_AUTH && process.env.DEV_DEMO_SHOP_PASSWORD) {
+  IN_MEMORY_AUTH_USERS.set('dev.shop@easytoprint.local', {
+    id: 'usr_dev_shop',
+    email: 'dev.shop@easytoprint.local',
+    passwordHash: hashPassword(process.env.DEV_DEMO_SHOP_PASSWORD),
+    fullName: 'Local Dev Shop Owner',
+    phone: '9876543210',
+    role: 'SHOP_OWNER',
+    shopId: 'shop_dev_local',
+    createdAt: new Date().toISOString()
+  });
+}
 
 // POST /api/auth/check-availability: Checks if email or mobile number already exists
 app.post('/api/auth/check-availability', createRateLimiter(20, 60_000, { bucketKey: 'auth-check-availability' }), async (req: Request, res: Response) => {
@@ -1263,7 +1512,7 @@ app.post('/api/auth/check-availability', createRateLimiter(20, 60_000, { bucketK
 });
 
 // POST /api/auth/register: Registers new shop & user, saves to Supabase DB, issues secure HttpOnly cookie
-app.post('/api/auth/register', createRateLimiter(8, 60_000, { bucketKey: 'auth-register', identifierExtractor: (req) => req.body?.email }), async (req: Request, res: Response) => {
+app.post('/api/auth/register', createRateLimiter(8, 60_000, { bucketKey: 'auth-register', persistent: true, identifierExtractor: (req) => req.body?.email }), async (req: Request, res: Response) => {
   const { shopName, ownerName, email, phone, city, password, planId } = req.body || {};
   if (!shopName || !ownerName || !email || !password) {
     return res.status(400).json({ success: false, error: 'Shop name, owner name, email, and password are required' });
@@ -1572,8 +1821,24 @@ app.post('/api/auth/verify-email-otp', createRateLimiter(8, 60_000, { bucketKey:
       email: sessionUser.email,
       role: sessionUser.role,
       shopId: canonicalShopUuid,
-      fullName: sessionUser.fullName
+      fullName: sessionUser.fullName,
+      authScope: 'FULL'
     });
+
+    if (isNeonDatabaseConfigured()) {
+      await persistDurableUserSession({
+        sessionId: session.sessionId,
+        userId: session.userId,
+        email: session.email,
+        role: session.role,
+        shopId: session.shopId,
+        fullName: session.fullName,
+        isMfaVerified: false,
+        authScope: 'FULL',
+        createdAt: session.createdAt,
+        expiresAt: session.expiresAt
+      });
+    }
 
     const accessToken = createJwtAccessToken({
       userId: session.userId,
@@ -1581,6 +1846,7 @@ app.post('/api/auth/verify-email-otp', createRateLimiter(8, 60_000, { bucketKey:
       role: session.role,
       shopId: session.shopId,
       fullName: session.fullName,
+      authScope: 'FULL',
       secret: JWT_SECRET
     });
 
@@ -1689,7 +1955,7 @@ app.post('/api/auth/resend-email-otp', createRateLimiter(5, 60_000, { bucketKey:
 });
 
 // POST /api/auth/login: Issues HttpOnly cookie, implements 5-attempt temporary lockout & anti-enumeration
-app.post('/api/auth/login', createRateLimiter(10, 60_000, { bucketKey: 'auth-login', identifierExtractor: (req) => req.body?.email }), async (req: Request, res: Response) => {
+app.post('/api/auth/login', createRateLimiter(10, 60_000, { bucketKey: 'auth-login', persistent: true, identifierExtractor: (req) => req.body?.email }), async (req: Request, res: Response) => {
   const { email, password } = req.body;
   if (!email || !password) {
     return res.status(400).json({ success: false, error: 'Email and password are required' });
@@ -1850,8 +2116,24 @@ app.post('/api/auth/login', createRateLimiter(10, 60_000, { bucketKey: 'auth-log
     email: user.email,
     role: user.role,
     shopId: canonicalShopUuid,
-    fullName: user.fullName
+    fullName: user.fullName,
+    authScope: 'FULL'
   });
+
+  if (isNeonDatabaseConfigured()) {
+    await persistDurableUserSession({
+      sessionId: session.sessionId,
+      userId: session.userId,
+      email: session.email,
+      role: session.role,
+      shopId: session.shopId,
+      fullName: session.fullName,
+      isMfaVerified: false,
+      authScope: 'FULL',
+      createdAt: session.createdAt,
+      expiresAt: session.expiresAt
+    });
+  }
 
   const accessToken = createJwtAccessToken({
     userId: session.userId,
@@ -1859,6 +2141,7 @@ app.post('/api/auth/login', createRateLimiter(10, 60_000, { bucketKey: 'auth-log
     role: session.role,
     shopId: session.shopId,
     fullName: session.fullName,
+    authScope: 'FULL',
     secret: JWT_SECRET
   });
 
@@ -2001,14 +2284,245 @@ app.post(ADMIN_API_LOGIN_PATH, createRateLimiter(5, 15 * 60_000, { bucketKey: 'a
     });
   }
 
+  const mfaCode = typeof req.body?.mfaCode === 'string' ? req.body.mfaCode.trim() : '';
+  const mfaRecord = isNeonDatabaseConfigured()
+    ? await getDurableUserMfaCredential(user.id)
+    : (userMfaStore.get(user.id) || null);
+
+  const requireMfaForAdmin = IS_PRODUCTION || process.env.ENFORCE_ADMIN_MFA === 'true' || Boolean(mfaRecord?.isEnabled);
+
+  // Case 1: Admin has MFA enrolled -> require valid TOTP or recovery code
+  if (mfaRecord && mfaRecord.isEnabled) {
+    if (!mfaCode) {
+      const stepUpTtlMs = 5 * 60 * 1000;
+      const { signedCookie, session, cookieOptions } = createSecureSession({
+        id: user.id,
+        email: user.email,
+        role: 'ADMIN',
+        shopId: 'platform_admin',
+        fullName: user.fullName || 'Platform Super Admin',
+        isMfaVerified: false,
+        authScope: 'MFA_STEP_UP'
+      }, stepUpTtlMs);
+
+      if (isNeonDatabaseConfigured()) {
+        await persistDurableUserSession({
+          sessionId: session.sessionId,
+          userId: session.userId,
+          email: session.email,
+          role: 'ADMIN',
+          shopId: session.shopId,
+          fullName: session.fullName,
+          isMfaVerified: false,
+          authScope: 'MFA_STEP_UP',
+          createdAt: session.createdAt,
+          expiresAt: session.expiresAt
+        });
+      }
+
+      const stepUpToken = createJwtAccessToken({
+        userId: session.userId,
+        email: session.email,
+        role: 'ADMIN',
+        shopId: session.shopId,
+        fullName: session.fullName,
+        isMfaVerified: false,
+        authScope: 'MFA_STEP_UP',
+        secret: JWT_SECRET,
+        expiresInSec: 300
+      });
+
+      res.cookie('printflow_session', signedCookie, cookieOptions);
+      return res.json({
+        success: true,
+        mfaRequired: true,
+        mfaEnrolled: true,
+        mfaEnrollmentRequired: false,
+        accessToken: stepUpToken,
+        user: {
+          id: session.userId,
+          email: session.email,
+          role: 'ADMIN',
+          shopId: session.shopId,
+          fullName: session.fullName,
+          isMfaVerified: false,
+          authScope: 'MFA_STEP_UP'
+        }
+      });
+    }
+
+    const totpCheck = verifyTotpCode(mfaRecord.secretBase32, mfaCode);
+    let mfaValid = totpCheck.valid;
+    let remainingRecoveryCodes: number | undefined;
+    if (!mfaValid) {
+      const recCheck = consumeRecoveryCode(mfaCode, mfaRecord.hashedRecoveryCodes);
+      if (recCheck.valid) {
+        mfaValid = true;
+        remainingRecoveryCodes = recCheck.remainingHashedCodes.length;
+        if (isNeonDatabaseConfigured()) {
+          await updateDurableUserMfaRecoveryCodes(user.id, recCheck.remainingHashedCodes);
+        } else {
+          mfaRecord.hashedRecoveryCodes = recCheck.remainingHashedCodes;
+        }
+      }
+    }
+
+    if (!mfaValid) {
+      logger.warn('Admin login failed: invalid MFA verification code', { email: cleanEmail });
+      return res.status(401).json({
+        success: false,
+        code: 'INVALID_MFA_CODE',
+        error: 'Invalid authenticator or recovery code. Please try again.'
+      });
+    }
+
+    const adminSessionTtlMs = 8 * 60 * 60 * 1000;
+    const { signedCookie, session, cookieOptions } = createSecureSession({
+      id: user.id,
+      email: user.email,
+      role: 'ADMIN',
+      shopId: 'platform_admin',
+      fullName: user.fullName || 'Platform Super Admin',
+      isMfaVerified: true,
+      authScope: 'FULL'
+    }, adminSessionTtlMs);
+
+    if (isNeonDatabaseConfigured()) {
+      await persistDurableUserSession({
+        sessionId: session.sessionId,
+        userId: session.userId,
+        email: session.email,
+        role: 'ADMIN',
+        shopId: session.shopId,
+        fullName: session.fullName,
+        isMfaVerified: true,
+        authScope: 'FULL',
+        createdAt: session.createdAt,
+        expiresAt: session.expiresAt
+      });
+    }
+
+    const accessToken = createJwtAccessToken({
+      userId: session.userId,
+      email: session.email,
+      role: 'ADMIN',
+      shopId: session.shopId,
+      fullName: session.fullName,
+      isMfaVerified: true,
+      authScope: 'FULL',
+      secret: JWT_SECRET,
+      expiresInSec: 8 * 3600
+    });
+
+    res.cookie('printflow_session', signedCookie, cookieOptions);
+    logger.info('Platform Super Admin authenticated with MFA', { email: session.email });
+
+    return res.json({
+      success: true,
+      mfaRequired: false,
+      isMfaVerified: true,
+      remainingRecoveryCodes,
+      accessToken,
+      user: {
+        id: session.userId,
+        email: session.email,
+        role: 'ADMIN',
+        shopId: session.shopId,
+        fullName: session.fullName,
+        isMfaVerified: true,
+        authScope: 'FULL'
+      }
+    });
+  }
+
+  // Case 2: Production (or enforced MFA) where Super Admin has not yet enrolled MFA.
+  // Issue a scoped MFA_ENROLL_ONLY session so existing admin can complete enrollment without lockout.
+  if (requireMfaForAdmin) {
+    const enrollTtlMs = 15 * 60 * 1000;
+    const { signedCookie, session, cookieOptions } = createSecureSession({
+      id: user.id,
+      email: user.email,
+      role: 'ADMIN',
+      shopId: 'platform_admin',
+      fullName: user.fullName || 'Platform Super Admin',
+      isMfaVerified: false,
+      authScope: 'MFA_ENROLL_ONLY'
+    }, enrollTtlMs);
+
+    if (isNeonDatabaseConfigured()) {
+      await persistDurableUserSession({
+        sessionId: session.sessionId,
+        userId: session.userId,
+        email: session.email,
+        role: 'ADMIN',
+        shopId: session.shopId,
+        fullName: session.fullName,
+        isMfaVerified: false,
+        authScope: 'MFA_ENROLL_ONLY',
+        createdAt: session.createdAt,
+        expiresAt: session.expiresAt
+      });
+    }
+
+    const enrollToken = createJwtAccessToken({
+      userId: session.userId,
+      email: session.email,
+      role: 'ADMIN',
+      shopId: session.shopId,
+      fullName: session.fullName,
+      isMfaVerified: false,
+      authScope: 'MFA_ENROLL_ONLY',
+      secret: JWT_SECRET,
+      expiresInSec: 900
+    });
+
+    res.cookie('printflow_session', signedCookie, cookieOptions);
+    logger.info('Platform Super Admin password verified; MFA enrollment required', { email: session.email });
+
+    return res.json({
+      success: true,
+      mfaRequired: true,
+      mfaEnrolled: false,
+      mfaEnrollmentRequired: true,
+      accessToken: enrollToken,
+      user: {
+        id: session.userId,
+        email: session.email,
+        role: 'ADMIN',
+        shopId: session.shopId,
+        fullName: session.fullName,
+        isMfaVerified: false,
+        authScope: 'MFA_ENROLL_ONLY'
+      }
+    });
+  }
+
+  // Case 3: Local non-production development without MFA enrolled yet
   const adminSessionTtlMs = 8 * 60 * 60 * 1000; // 8 hours
   const { signedCookie, session, cookieOptions } = createSecureSession({
     id: user.id,
     email: user.email,
     role: 'ADMIN',
     shopId: 'platform_admin',
-    fullName: user.fullName || 'Platform Super Admin'
+    fullName: user.fullName || 'Platform Super Admin',
+    isMfaVerified: false,
+    authScope: 'FULL'
   }, adminSessionTtlMs);
+
+  if (isNeonDatabaseConfigured()) {
+    await persistDurableUserSession({
+      sessionId: session.sessionId,
+      userId: session.userId,
+      email: session.email,
+      role: 'ADMIN',
+      shopId: session.shopId,
+      fullName: session.fullName,
+      isMfaVerified: false,
+      authScope: 'FULL',
+      createdAt: session.createdAt,
+      expiresAt: session.expiresAt
+    });
+  }
 
   const accessToken = createJwtAccessToken({
     userId: session.userId,
@@ -2016,22 +2530,28 @@ app.post(ADMIN_API_LOGIN_PATH, createRateLimiter(5, 15 * 60_000, { bucketKey: 'a
     role: 'ADMIN',
     shopId: session.shopId,
     fullName: session.fullName,
+    isMfaVerified: false,
+    authScope: 'FULL',
     secret: JWT_SECRET,
     expiresInSec: 8 * 3600
   });
 
   res.cookie('printflow_session', signedCookie, cookieOptions);
-  logger.info('Platform Super Admin authenticated successfully', { email: session.email });
+  logger.info('Platform Super Admin authenticated successfully (dev mode)', { email: session.email });
 
   return res.json({
     success: true,
+    mfaRequired: false,
+    mfaEnrollmentRecommended: true,
     accessToken,
     user: {
       id: session.userId,
       email: session.email,
       role: 'ADMIN',
       shopId: session.shopId,
-      fullName: session.fullName
+      fullName: session.fullName,
+      isMfaVerified: false,
+      authScope: 'FULL'
     }
   });
 });
@@ -2567,29 +3087,41 @@ app.delete(['/api/admin/plans/:id', '/api/plans/:id'], createRateLimiter(15, 60_
   }
 });
 
-// GET /api/auth/session: Inspects HttpOnly cookie and validates session
+// GET /api/auth/session: Inspects HttpOnly cookie / Bearer token and validates durable session
 app.get('/api/auth/session', createRateLimiter(60, 60_000, { bucketKey: 'auth-session' }), (req: Request, res: Response) => {
-  const user = (req as any).authenticatedUser;
+  const user = (req as any).authenticatedUser as ServerSession | undefined;
   if (!user) {
     return res.status(401).json({ success: false, error: 'No active session' });
   }
+  const mfaRequired =
+    user.role === 'ADMIN' &&
+    ((user.authScope && user.authScope !== 'FULL') || (IS_PRODUCTION && !user.isMfaVerified));
+
   return res.json({
     success: true,
+    mfaRequired,
+    mfaEnrollmentRequired: user.authScope === 'MFA_ENROLL_ONLY',
     user: {
       id: user.userId,
       email: user.email,
       role: user.role,
       shopId: user.shopId,
-      fullName: user.fullName
+      fullName: user.fullName,
+      isMfaVerified: Boolean(user.isMfaVerified),
+      authScope: user.authScope || 'FULL'
     }
   });
 });
 
-// POST /api/auth/logout: Revokes session & JWT on server and removes cookie
-app.post('/api/auth/logout', createRateLimiter(30, 60_000, { bucketKey: 'auth-logout' }), (req: Request, res: Response) => {
+// POST /api/auth/logout: Revokes session & JWT durably on server and removes cookie
+app.post('/api/auth/logout', createRateLimiter(30, 60_000, { bucketKey: 'auth-logout' }), async (req: Request, res: Response) => {
   const sessionCookie = req.cookies?.printflow_session;
   if (sessionCookie) {
+    const validated = validateSecureSession(sessionCookie);
     destroySecureSession(sessionCookie);
+    if (validated.valid && validated.session && isNeonDatabaseConfigured()) {
+      await revokeDurableUserSession(validated.session.sessionId);
+    }
   }
   const authHeader = req.headers['authorization'] as string | undefined;
   if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -2597,19 +3129,61 @@ app.post('/api/auth/logout', createRateLimiter(30, 60_000, { bucketKey: 'auth-lo
     const jwtResult = verifyJwtAccessToken(token, JWT_SECRET);
     if (jwtResult.valid && jwtResult.payload?.jti) {
       revokeJwtToken(jwtResult.payload.jti);
+      if (isNeonDatabaseConfigured()) {
+        await persistRevokedJwtToken(
+          jwtResult.payload.jti,
+          jwtResult.payload.sub,
+          jwtResult.payload.exp * 1000
+        );
+      }
     }
   }
-  res.clearCookie('printflow_session', { path: '/' });
+  const clearOpts = getSessionCookieOptions(0);
+  res.clearCookie('printflow_session', {
+    httpOnly: clearOpts.httpOnly,
+    secure: clearOpts.secure,
+    sameSite: clearOpts.sameSite,
+    path: clearOpts.path,
+    ...(clearOpts.domain ? { domain: clearOpts.domain } : {})
+  });
   return res.json({ success: true, message: 'Logged out successfully' });
 });
 
-// POST /api/auth/refresh: Extends session sliding window
-app.post('/api/auth/refresh', createRateLimiter(20, 60_000, { bucketKey: 'auth-refresh' }), (req: Request, res: Response) => {
+// POST /api/auth/refresh: Validates durable session and extends sliding window
+app.post('/api/auth/refresh', createRateLimiter(20, 60_000, { bucketKey: 'auth-refresh' }), async (req: Request, res: Response) => {
   const sessionCookie = req.cookies?.printflow_session;
   const validation = validateSecureSession(sessionCookie);
+  const clearOpts = getSessionCookieOptions(0);
   if (!validation.valid || !validation.session) {
-    res.clearCookie('printflow_session', { path: '/' });
+    res.clearCookie('printflow_session', {
+      httpOnly: clearOpts.httpOnly,
+      secure: clearOpts.secure,
+      sameSite: clearOpts.sameSite,
+      path: clearOpts.path,
+      ...(clearOpts.domain ? { domain: clearOpts.domain } : {})
+    });
     return res.status(401).json({ success: false, error: 'Session expired or invalid' });
+  }
+
+  if (isNeonDatabaseConfigured()) {
+    const [durable, cutoff] = await Promise.all([
+      getDurableUserSession(validation.session.sessionId),
+      getDurableUserSessionCutoff(validation.session.userId)
+    ]);
+    if (
+      (durable && (durable.revokedAt || Date.now() > durable.expiresAt)) ||
+      (cutoff && validation.session.createdAt <= cutoff)
+    ) {
+      res.clearCookie('printflow_session', {
+        httpOnly: clearOpts.httpOnly,
+        secure: clearOpts.secure,
+        sameSite: clearOpts.sameSite,
+        path: clearOpts.path,
+        ...(clearOpts.domain ? { domain: clearOpts.domain } : {})
+      });
+      return res.status(401).json({ success: false, error: 'Session revoked or expired' });
+    }
+    await touchDurableUserSession(validation.session.sessionId, validation.session.expiresAt);
   }
 
   return res.json({
@@ -2620,7 +3194,9 @@ app.post('/api/auth/refresh', createRateLimiter(20, 60_000, { bucketKey: 'auth-r
       email: validation.session.email,
       role: validation.session.role,
       shopId: validation.session.shopId,
-      fullName: validation.session.fullName
+      fullName: validation.session.fullName,
+      isMfaVerified: Boolean(validation.session.isMfaVerified),
+      authScope: validation.session.authScope || 'FULL'
     }
   });
 });
@@ -2811,7 +3387,7 @@ function maskEmailAddress(email: string): string {
 const STRICT_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 // POST /api/auth/forgot-password: Requests secure password reset OTP exclusively via registered email address
-app.post('/api/auth/forgot-password', createRateLimiter(5, 15 * 60_000, { bucketKey: 'auth-forgot-password', identifierExtractor: (req) => req.body?.email }), async (req: Request, res: Response) => {
+app.post('/api/auth/forgot-password', createRateLimiter(5, 15 * 60_000, { bucketKey: 'auth-forgot-password', persistent: true, identifierExtractor: (req) => req.body?.email }), async (req: Request, res: Response) => {
   const rawEmailInput = req.body?.email ?? req.body?.identifier;
   if (!rawEmailInput || typeof rawEmailInput !== 'string') {
     return res.status(400).json({ success: false, error: 'Registered email address is required.' });
@@ -3236,6 +3812,9 @@ app.post('/api/auth/reset-password', createRateLimiter(5, 15 * 60_000, { bucketK
 
     if (userIdForRevocation) {
       destroyAllSessionsForUser(userIdForRevocation);
+      if (isNeonDatabaseConfigured()) {
+        await revokeAllDurableSessionsForUser(userIdForRevocation);
+      }
     }
 
     logger.info(`[Auth] Password successfully reset for user ID ${userIdForRevocation}`);
@@ -4006,14 +4585,18 @@ app.put('/api/shop/:shopId/retention', createRateLimiter(20, 60_000, { bucketKey
 // (`0 0 * * *`, Asia/Kolkata) registered via registerMidnightStorageCleanupCron().
 
 // ============================================================================
-// STEP 1: BACKEND - CREATE RAZORPAY ORDER API
+// STEP 1: BACKEND - CREATE RAZORPAY ORDER API (P1-09 HARDENED)
 // Endpoint: POST /api/create-order and POST /api/payment/create-order
 // Call Razorpay API: POST https://api.razorpay.com/v1/orders
-// Request: { amount (paise), currency, receipt, shopId, flow }
+// Server ALWAYS calculates authoritative amount from staged files / quotes / plans.
+// Client-provided payment amounts are NEVER trusted.
 // ============================================================================
+const inFlightOrderCreationLocks = new Set<string>();
+
 app.post(['/api/create-order', '/api/payment/create-order'], createRateLimiter(30, 60_000, { bucketKey: 'payment-create-order' }), async (req: Request, res: Response) => {
+  let orderCreationLockKey: string | null = null;
   try {
-    let {
+    const {
       amount,
       currency = 'INR',
       receipt,
@@ -4023,216 +4606,85 @@ app.post(['/api/create-order', '/api/payment/create-order'], createRateLimiter(3
       checkoutSessionId,
       forceNewOrder,
       shopId,
-      keyId,
       flow
-    } = req.body;
+    } = req.body || {};
 
-    const isSubscriptionFlow = flow === 'subscription' || (!shopId || shopId === 'platform');
+    const cleanShopId = typeof shopId === 'string' && shopId.trim() ? shopId.trim() : '';
     const cleanCheckoutSessionId =
       typeof checkoutSessionId === 'string' && checkoutSessionId.trim() ? checkoutSessionId.trim() : undefined;
     const cleanStagedJobId =
       typeof stagedJobId === 'string' && stagedJobId.trim() ? stagedJobId.trim() : undefined;
-
-    if ((amount === undefined || amount === null) && req.body.amountInRupees === undefined && !cleanCheckoutSessionId && !cleanStagedJobId) {
-      return res.status(400).json({
-        success: false,
-        error: 'Missing required field: amount'
-      });
-    }
-
-    let amountInPaise = 0;
-    if (req.body.amountInRupees !== undefined && req.body.amountInRupees !== null) {
-      const numericRupees = Number(req.body.amountInRupees);
-      if (!Number.isFinite(numericRupees) || numericRupees <= 0) {
-        return res.status(400).json({
-          success: false,
-          error: 'Invalid payment amount specified.'
-        });
-      }
-      // Convert INR -> paise strictly ONCE
-      amountInPaise = Math.round(numericRupees * 100);
-    } else if (amount !== undefined && amount !== null) {
-      const numericAmount = typeof amount === 'number' ? amount : Number(amount);
-      if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
-        return res.status(400).json({
-          success: false,
-          error: 'Invalid payment amount specified.'
-        });
-      }
-      // Request `amount` is strictly integer paise (never heuristically multiplied a second time)
-      amountInPaise = Math.round(numericAmount);
-    }
+    const cleanPrintJobId =
+      typeof printJobId === 'string' && printJobId.trim() ? printJobId.trim() : undefined;
 
     const orderReceipt = sanitizeRazorpayReceipt(receipt);
     const sanitizedNotes = sanitizeRazorpayNotes(
       notes,
       {
-        ...(printJobId ? { printJobId: String(printJobId) } : {}),
+        ...(cleanPrintJobId ? { printJobId: cleanPrintJobId } : {}),
         ...(cleanCheckoutSessionId ? { checkoutSessionId: cleanCheckoutSessionId } : {}),
         ...(cleanStagedJobId ? { stagedJobId: cleanStagedJobId } : {})
       }
     );
 
-    // Authoritative check for staged customer checkout jobs (Pre-Staging Enforcement & Price Integrity)
-    let effectiveShopId = shopId;
-    let resolvedStagedJob: any = null;
+    const targetPlanId = typeof req.body?.planId === 'string' && req.body.planId.trim()
+      ? req.body.planId.trim()
+      : (typeof sanitizedNotes?.planId === 'string' && sanitizedNotes.planId.trim() ? sanitizedNotes.planId.trim() : undefined);
 
-    if (!isSubscriptionFlow && (cleanCheckoutSessionId || cleanStagedJobId)) {
-      if (!isSharedPoolConfigured()) {
-        return res.status(503).json({ success: false, error: 'Database is required for customer checkout orders.' });
-      }
-      resolvedStagedJob = cleanStagedJobId
-        ? await getPrintAgentJob(cleanStagedJobId)
-        : await getStagedPrintJobByCheckoutSession(String(shopId), cleanCheckoutSessionId!);
-
-      if (!resolvedStagedJob || !Array.isArray(resolvedStagedJob.files) || resolvedStagedJob.files.length === 0) {
-        return res.status(400).json({
-          success: false,
-          code: 'STAGE_REQUIRED',
-          error: 'Print files must be staged cleanly before creating a payment order.'
-        });
-      }
-
-      if (resolvedStagedJob.paymentStatus === 'SUCCESS') {
-        return res.status(409).json({
-          success: false,
-          code: 'CHECKOUT_ALREADY_PAID',
-          error: 'This checkout session has already been paid. Start a new upload for a fresh order.'
-        });
-      }
-
-      const [canonReqShop, canonStagedShop] = await Promise.all([
-        resolvePrintFlowShopId(String(shopId)),
-        resolvePrintFlowShopId(String(resolvedStagedJob.shopId))
-      ]);
-      if (canonReqShop !== canonStagedShop) {
-        return res.status(403).json({
-          success: false,
-          code: 'SHOP_MISMATCH',
-          error: 'Staged files do not belong to this shop.'
-        });
-      }
-      effectiveShopId = canonStagedShop;
-
-      // Verify staged storage files still exist cleanly when Supabase Storage is configured
-      const storageProvider = getStorageProvider();
-      if (storageProvider.isConfigured()) {
-        for (const f of resolvedStagedJob.files) {
-          if (f.objectPath) {
-            const exists = await storageProvider.verifyObjectExists(f.objectPath);
-            if (!exists) {
-              return res.status(410).json({
-                success: false,
-                code: 'STAGED_FILE_MISSING',
-                error: `Staged file "${f.fileName}" is missing or expired. Please re-stage your files.`
-              });
-            }
-          }
-        }
-      }
-
-      // Compute server-authoritative print price and reject ANY client/server discrepancy (0-paise tolerance)
-      const authoritativePricing = await calculateAuthoritativeCustomerPrintTotal({
-        shopId: effectiveShopId,
-        files: resolvedStagedJob.files.map((f: any) => ({
-          pageCount: Number(f.pageCount) || 1,
-          copies: Number(f.copies) || 1,
-          colorMode: f.colorMode === 'COLOR' ? 'COLOR' : 'BW',
-          paperSize: f.paperSize || 'A4',
-          duplex: Boolean(f.duplex),
-          pagesToPrint: f.pagesToPrint
-        }))
+    // Strict currency validation (INR only)
+    const normalizedCurrency = String(currency || 'INR').trim().toUpperCase();
+    if (normalizedCurrency !== 'INR') {
+      return res.status(400).json({
+        success: false,
+        code: 'UNSUPPORTED_CURRENCY',
+        error: 'Only INR currency is supported.'
       });
+    }
 
-      const authoritativeAmountInPaise = Math.round(Number(authoritativePricing.totalRupees) * 100);
-      if (!Number.isInteger(authoritativeAmountInPaise) || authoritativeAmountInPaise < 100) {
+    // Parse optional client-submitted amount ONLY as an integrity verification signal (never authoritative)
+    let clientSubmittedAmountPaise: number | null = null;
+    if (req.body?.amountInRupees !== undefined && req.body?.amountInRupees !== null) {
+      const numericRupees = Number(req.body.amountInRupees);
+      if (!Number.isFinite(numericRupees) || numericRupees <= 0) {
         return res.status(400).json({
           success: false,
           code: 'INVALID_AMOUNT',
-          error: 'Calculated order total must be at least ₹1.00 (100 paise).'
+          error: 'Invalid payment amount specified.'
         });
       }
-
-      if (amountInPaise > 0 && amountInPaise !== authoritativeAmountInPaise) {
+      clientSubmittedAmountPaise = Math.round(numericRupees * 100);
+    } else if (amount !== undefined && amount !== null) {
+      const numericAmount = typeof amount === 'number' ? amount : Number(amount);
+      if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
         return res.status(400).json({
           success: false,
-          code: 'AMOUNT_MISMATCH',
-          expectedAmountInPaise: authoritativeAmountInPaise,
-          expectedTotalRupees: authoritativePricing.totalRupees,
-          error: `Submitted amount (₹${(amountInPaise / 100).toFixed(2)}) does not match server-verified print total (₹${authoritativePricing.totalRupees}).`
+          code: 'INVALID_AMOUNT',
+          error: 'Invalid payment amount specified.'
         });
       }
-      amountInPaise = authoritativeAmountInPaise;
+      clientSubmittedAmountPaise = Math.round(numericAmount);
     }
 
-    if (amountInPaise < 100) {
+    // Strict Flow Classification:
+    // - Subscription orders MUST explicitly declare flow === 'subscription' OR (platform/no-shop + planId).
+    // - Never allow unbacked raw-amount orders without either a valid subscription planId OR a staged print job.
+    const isSubscriptionFlow =
+      flow === 'subscription' ||
+      ((!cleanShopId || cleanShopId === 'platform') && Boolean(targetPlanId));
+
+    if (!isSubscriptionFlow && (!cleanShopId || cleanShopId === 'platform')) {
       return res.status(400).json({
         success: false,
-        error: 'Amount must be at least 100 paise (₹1.00).'
+        code: 'STAGE_REQUIRED',
+        error: 'A valid shopId with a staged checkout session (or subscription planId) is required to create a payment order.'
       });
     }
 
-    // Authoritative check if printJobId is provided and Neon is configured
-    if (printJobId && isSharedPoolConfigured()) {
-      try {
-        const dbJob = (await getBusinessRepository().getPrintJobById(printJobId)) as any;
-        if (!dbJob) {
-          return res.status(404).json({ success: false, error: `Print job '${printJobId}' not found.` });
-        }
-        if (dbJob.paymentStatus === 'SUCCESS') {
-          return res.status(400).json({ success: false, error: 'This print job has already been paid for.' });
-        }
-        effectiveShopId = dbJob.shopId; // Force authoritative shop owner!
-
-        // Authoritatively check subscription print job quota
-        const quotaCheck = await subscriptionRepository.checkPrintJobQuota(effectiveShopId);
-        if (!quotaCheck.allowed) {
-          return res.status(403).json({
-            success: false,
-            code: quotaCheck.reason,
-            error: quotaCheck.message,
-            currentUsage: quotaCheck.currentUsage,
-            limit: quotaCheck.limit
-          });
-        }
-
-        // Validate authoritative quote snapshot
-        const client = await (getPaymentRepository() as any).database.connect();
-        try {
-          const qRes = await client.query(
-            `SELECT amount_minor, expires_at, shop_id
-             FROM public.print_checkout_quotes
-             WHERE job_id = $1 LIMIT 1`,
-            [printJobId]
-          );
-          if (qRes.rowCount === 0) {
-            return res.status(400).json({
-              success: false,
-              error: 'Authoritative quote required before payment order creation. Please calculate a quote first.'
-            });
-          }
-          const quote = qRes.rows[0];
-          if (new Date(quote.expires_at) <= new Date()) {
-            return res.status(400).json({
-              success: false,
-              error: 'The quote for this print job has expired. Please calculate a fresh quote.'
-            });
-          }
-          amountInPaise = parseInt(quote.amount_minor, 10);
-        } finally {
-          client.release();
-        }
-      } catch (err: any) {
-        logger.error('Failed to validate print job or quote in Neon', { error: deepRedact(err) });
-        return res.status(400).json({ success: false, error: err?.message || 'Payment order quote verification failed.' });
-      }
-    }
-
-    // Determine target payment configuration:
-    // Case 1: SaaS Subscription / Platform payment (funds collected by Platform Admin)
-    const isPlatformOrder = !effectiveShopId || effectiveShopId === 'platform' || flow === 'subscription';
-    const targetPlanId = req.body.planId || sanitizedNotes?.planId;
-    const billingPeriod = String(req.body.billingPeriod || sanitizedNotes?.billingPeriod || 'MONTHLY').toUpperCase();
+    let amountInPaise = 0;
+    let effectiveShopId = cleanShopId;
+    let resolvedStagedJob: any = null;
+    const isPlatformOrder = isSubscriptionFlow;
+    const billingPeriod = String(req.body?.billingPeriod || sanitizedNotes?.billingPeriod || 'MONTHLY').trim().toUpperCase();
     const targetSubShopId =
       sanitizedNotes?.shopId && sanitizedNotes.shopId !== 'platform'
         ? sanitizedNotes.shopId
@@ -4240,10 +4692,21 @@ app.post(['/api/create-order', '/api/payment/create-order'], createRateLimiter(3
           ? effectiveShopId
           : undefined;
 
-    // Authoritatively validate SaaS Subscription orders against public.plans in database (with canonical fallback)
-    if (flow === 'subscription' || (isPlatformOrder && targetPlanId)) {
+    if (isSubscriptionFlow) {
+      // ── CASE A: Authoritative SaaS Subscription Order ───────────────────────
       if (!targetPlanId) {
-        return res.status(400).json({ success: false, error: 'Plan identifier is required for subscription orders.' });
+        return res.status(400).json({
+          success: false,
+          code: 'PLAN_REQUIRED',
+          error: 'Plan identifier is required for subscription orders.'
+        });
+      }
+      if (billingPeriod !== 'MONTHLY' && billingPeriod !== 'YEARLY') {
+        return res.status(400).json({
+          success: false,
+          code: 'INVALID_BILLING_PERIOD',
+          error: 'Billing period must be MONTHLY or YEARLY.'
+        });
       }
 
       let resolvedPlanPrice: number | null = null;
@@ -4278,20 +4741,299 @@ app.post(['/api/create-order', '/api/payment/create-order'], createRateLimiter(3
           (p) => p.id === targetPlanId || p.slug.toLowerCase() === String(targetPlanId).toLowerCase()
         );
         if (!fallbackPlan) {
-          return res.status(404).json({ success: false, error: 'The requested SaaS plan could not be found.' });
+          return res.status(404).json({
+            success: false,
+            code: 'PLAN_NOT_FOUND',
+            error: 'The requested SaaS plan could not be found.'
+          });
         }
         resolvedPlanActive = fallbackPlan.isActive !== false;
         resolvedPlanPrice = billingPeriod === 'YEARLY' ? fallbackPlan.priceYearly : fallbackPlan.priceMonthly;
       }
 
       if (!resolvedPlanActive) {
-        return res.status(400).json({ success: false, error: 'This plan is currently inactive and cannot be selected.' });
+        return res.status(400).json({
+          success: false,
+          code: 'PLAN_INACTIVE',
+          error: 'This plan is currently inactive and cannot be selected.'
+        });
       }
-      if (resolvedPlanPrice <= 0) {
-        return res.status(400).json({ success: false, error: 'Free plan does not require a payment transaction.' });
+      if (!Number.isFinite(resolvedPlanPrice) || resolvedPlanPrice <= 0) {
+        return res.status(400).json({
+          success: false,
+          code: 'FREE_PLAN_NO_PAYMENT',
+          error: 'Free plan does not require a payment transaction.'
+        });
       }
 
-      amountInPaise = Math.round(resolvedPlanPrice * 100);
+      const authoritativePlanPaise = Math.round(resolvedPlanPrice * 100);
+      if (clientSubmittedAmountPaise !== null && clientSubmittedAmountPaise !== authoritativePlanPaise) {
+        logger.warn('Rejected tampered subscription payment amount in /api/create-order', {
+          requestId: (req as any).requestId,
+          targetPlanId,
+          billingPeriod,
+          clientSubmittedAmountPaise,
+          authoritativePlanPaise
+        });
+        return res.status(400).json({
+          success: false,
+          code: 'AMOUNT_MISMATCH',
+          expectedAmountInPaise: authoritativePlanPaise,
+          expectedTotalRupees: resolvedPlanPrice,
+          error: `Submitted subscription amount (₹${(clientSubmittedAmountPaise / 100).toFixed(2)}) does not match authoritative plan price (₹${resolvedPlanPrice}).`
+        });
+      }
+      amountInPaise = authoritativePlanPaise;
+    } else {
+      // ── CASE B: Customer Print Job Order (STRICT SERVER-SIDE CALCULATION) ───
+      // P1-09: Customer print orders MUST reference a valid checkoutSessionId, stagedJobId, or printJobId.
+      // Never accept arbitrary client-provided amounts.
+      if (!cleanCheckoutSessionId && !cleanStagedJobId && !cleanPrintJobId) {
+        logger.warn('Rejected customer /api/create-order missing checkoutSessionId/stagedJobId/printJobId', {
+          requestId: (req as any).requestId,
+          shopId: cleanShopId,
+          clientSubmittedAmountPaise
+        });
+        return res.status(400).json({
+          success: false,
+          code: 'STAGE_REQUIRED',
+          error: 'A valid checkoutSessionId, stagedJobId, or printJobId is required. Client-provided payment amounts are never accepted directly.'
+        });
+      }
+
+      if (!isSharedPoolConfigured()) {
+        return res.status(503).json({
+          success: false,
+          code: 'DATABASE_UNAVAILABLE',
+          error: 'Database is required for customer checkout orders.'
+        });
+      }
+
+      if (cleanCheckoutSessionId || cleanStagedJobId) {
+        resolvedStagedJob = cleanStagedJobId
+          ? await getPrintAgentJob(cleanStagedJobId)
+          : await getStagedPrintJobByCheckoutSession(cleanShopId, cleanCheckoutSessionId!);
+
+        if (!resolvedStagedJob || !Array.isArray(resolvedStagedJob.files) || resolvedStagedJob.files.length === 0) {
+          return res.status(400).json({
+            success: false,
+            code: 'STAGE_REQUIRED',
+            error: 'Print files must be staged cleanly before creating a payment order.'
+          });
+        }
+
+        if (resolvedStagedJob.paymentStatus === 'SUCCESS') {
+          return res.status(409).json({
+            success: false,
+            code: 'CHECKOUT_ALREADY_PAID',
+            error: 'This checkout session has already been paid. Start a new upload for a fresh order.'
+          });
+        }
+
+        // Verify strict shop ownership between request and staged job
+        const [canonReqShop, canonStagedShop] = await Promise.all([
+          resolvePrintFlowShopId(cleanShopId),
+          resolvePrintFlowShopId(String(resolvedStagedJob.shopId))
+        ]);
+        if (!canonReqShop || !canonStagedShop || canonReqShop !== canonStagedShop) {
+          return res.status(403).json({
+            success: false,
+            code: 'SHOP_MISMATCH',
+            error: 'Staged files do not belong to this shop.'
+          });
+        }
+        effectiveShopId = canonStagedShop;
+
+        // Verify every staged file configuration (page count, copies, color mode, paper size, duplex)
+        for (const f of resolvedStagedJob.files) {
+          const pageCount = Number(f?.pageCount);
+          const copies = Number(f?.copies);
+          const colorMode = f?.colorMode;
+          const paperSize = f?.paperSize || 'A4';
+          if (
+            !Number.isInteger(pageCount) ||
+            pageCount < 1 ||
+            pageCount > 500 ||
+            !Number.isInteger(copies) ||
+            copies < 1 ||
+            copies > 999 ||
+            !['BW', 'COLOR'].includes(colorMode) ||
+            !['A4', 'A3', 'A5', 'Letter', 'Legal'].includes(paperSize) ||
+            typeof f?.duplex !== 'boolean'
+          ) {
+            return res.status(400).json({
+              success: false,
+              code: 'INVALID_PRINT_SETTINGS',
+              error: `Staged file "${f?.fileName || 'document'}" contains invalid print settings or page count.`
+            });
+          }
+        }
+
+        // Verify staged storage files still exist cleanly when Supabase Storage is configured
+        const storageProvider = getStorageProvider();
+        if (storageProvider.isConfigured()) {
+          for (const f of resolvedStagedJob.files) {
+            if (f.objectPath) {
+              const exists = await storageProvider.verifyObjectExists(f.objectPath);
+              if (!exists) {
+                return res.status(410).json({
+                  success: false,
+                  code: 'STAGED_FILE_MISSING',
+                  error: `Staged file "${f.fileName}" is missing or expired. Please re-stage your files.`
+                });
+              }
+            }
+          }
+        }
+
+        // Compute server-authoritative print price and reject ANY client/server discrepancy (0-paise tolerance)
+        let authoritativePricing;
+        try {
+          authoritativePricing = await calculateAuthoritativeCustomerPrintTotal({
+            shopId: effectiveShopId,
+            files: resolvedStagedJob.files.map((f: any) => ({
+              pageCount: Number(f.pageCount),
+              copies: Number(f.copies),
+              colorMode: f.colorMode === 'COLOR' ? 'COLOR' : 'BW',
+              paperSize: f.paperSize || 'A4',
+              duplex: Boolean(f.duplex),
+              pagesToPrint: f.pagesToPrint
+            }))
+          });
+        } catch (pricingErr: any) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_PRICING_CONFIGURATION',
+            error: pricingErr?.message || 'Unable to calculate authoritative print price for staged files.'
+          });
+        }
+
+        const authoritativeAmountInPaise = Math.round(Number(authoritativePricing.totalRupees) * 100);
+        if (!Number.isInteger(authoritativeAmountInPaise) || authoritativeAmountInPaise < 100) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_AMOUNT',
+            error: 'Calculated order total must be at least ₹1.00 (100 paise).'
+          });
+        }
+
+        if (clientSubmittedAmountPaise !== null && clientSubmittedAmountPaise !== authoritativeAmountInPaise) {
+          logger.warn('Rejected tampered customer print payment amount in /api/create-order', {
+            requestId: (req as any).requestId,
+            shopId: effectiveShopId,
+            checkoutSessionId: cleanCheckoutSessionId,
+            stagedJobId: resolvedStagedJob.id,
+            clientSubmittedAmountPaise,
+            authoritativeAmountInPaise
+          });
+          return res.status(400).json({
+            success: false,
+            code: 'AMOUNT_MISMATCH',
+            expectedAmountInPaise: authoritativeAmountInPaise,
+            expectedTotalRupees: authoritativePricing.totalRupees,
+            error: `Submitted amount (₹${(clientSubmittedAmountPaise / 100).toFixed(2)}) does not match server-verified print total (₹${authoritativePricing.totalRupees}).`
+          });
+        }
+        amountInPaise = authoritativeAmountInPaise;
+      } else if (cleanPrintJobId) {
+        // Authoritative check for persisted printJobId + print_checkout_quotes snapshot
+        try {
+          const dbJob = (await getBusinessRepository().getPrintJobById(cleanPrintJobId)) as any;
+          if (!dbJob) {
+            return res.status(404).json({
+              success: false,
+              code: 'PRINT_JOB_NOT_FOUND',
+              error: `Print job '${cleanPrintJobId}' not found.`
+            });
+          }
+          if (dbJob.paymentStatus === 'SUCCESS') {
+            return res.status(409).json({
+              success: false,
+              code: 'CHECKOUT_ALREADY_PAID',
+              error: 'This print job has already been paid for.'
+            });
+          }
+
+          const [canonReqShop, canonJobShop] = await Promise.all([
+            resolvePrintFlowShopId(cleanShopId),
+            resolvePrintFlowShopId(String(dbJob.shopId))
+          ]);
+          if (canonReqShop !== canonJobShop) {
+            return res.status(403).json({
+              success: false,
+              code: 'SHOP_MISMATCH',
+              error: 'Print job does not belong to this shop.'
+            });
+          }
+          effectiveShopId = canonJobShop;
+
+          // Authoritatively check subscription print job quota
+          const quotaCheck = await subscriptionRepository.checkPrintJobQuota(effectiveShopId);
+          if (!quotaCheck.allowed) {
+            return res.status(403).json({
+              success: false,
+              code: quotaCheck.reason,
+              error: quotaCheck.message,
+              currentUsage: quotaCheck.currentUsage,
+              limit: quotaCheck.limit
+            });
+          }
+
+          // Validate authoritative quote snapshot
+          const client = await (getPaymentRepository() as any).database.connect();
+          try {
+            const qRes = await client.query(
+              `SELECT amount_minor, expires_at, shop_id
+               FROM public.print_checkout_quotes
+               WHERE job_id = $1 LIMIT 1`,
+              [cleanPrintJobId]
+            );
+            if (qRes.rowCount === 0) {
+              return res.status(400).json({
+                success: false,
+                code: 'QUOTE_REQUIRED',
+                error: 'Authoritative quote required before payment order creation. Please calculate a quote first.'
+              });
+            }
+            const quote = qRes.rows[0];
+            if (new Date(quote.expires_at) <= new Date()) {
+              return res.status(400).json({
+                success: false,
+                code: 'QUOTE_EXPIRED',
+                error: 'The quote for this print job has expired. Please calculate a fresh quote.'
+              });
+            }
+            const quotePaise = parseInt(quote.amount_minor, 10);
+            if (clientSubmittedAmountPaise !== null && clientSubmittedAmountPaise !== quotePaise) {
+              return res.status(400).json({
+                success: false,
+                code: 'AMOUNT_MISMATCH',
+                expectedAmountInPaise: quotePaise,
+                expectedTotalRupees: quotePaise / 100,
+                error: `Submitted amount (₹${(clientSubmittedAmountPaise / 100).toFixed(2)}) does not match authoritative quote (₹${(quotePaise / 100).toFixed(2)}).`
+              });
+            }
+            amountInPaise = quotePaise;
+          } finally {
+            client.release();
+          }
+        } catch (err: any) {
+          logger.error('Failed to validate print job or quote in Neon', { error: deepRedact(err) });
+          return res.status(400).json({
+            success: false,
+            code: 'QUOTE_VERIFICATION_FAILED',
+            error: err?.message || 'Payment order quote verification failed.'
+          });
+        }
+      }
+    }
+
+    if (!Number.isInteger(amountInPaise) || amountInPaise < 100) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_AMOUNT',
+        error: 'Amount must be at least 100 paise (₹1.00).'
+      });
     }
 
     let targetKeyId: string;
@@ -4312,7 +5054,7 @@ app.post(['/api/create-order', '/api/payment/create-order'], createRateLimiter(3
         });
       }
     } else {
-      // Case 2: Customer Counter Print Job for a specific shop
+      // Customer Counter Print Job for a specific shop: validate shop Razorpay configuration
       await getShopAgentAvailability(effectiveShopId).catch(() => null);
 
       const shopIntegration = await getShopPaymentIntegration(effectiveShopId);
@@ -4328,43 +5070,77 @@ app.post(['/api/create-order', '/api/payment/create-order'], createRateLimiter(3
       targetMode = shopIntegration.mode;
     }
 
-    // Reuse an existing unpaid CREATED order ONLY within the same checkoutSessionId & stagedJobId when amount & key match
-    if (!isPlatformOrder && cleanCheckoutSessionId && !forceNewOrder && isSharedPoolConfigured()) {
+    // Duplicate Order Prevention:
+    // 1. Prevent concurrent duplicate order creation for the same checkout session / job.
+    // 2. Reject if a PAID order already exists for this checkout session.
+    // 3. Reuse an existing unpaid CREATED order when amount & gateway key match.
+    const dedupeKey = !isPlatformOrder
+      ? (cleanCheckoutSessionId || resolvedStagedJob?.id || cleanPrintJobId || '')
+      : '';
+    if (dedupeKey) {
+      orderCreationLockKey = `${effectiveShopId}:${dedupeKey}`;
+      if (inFlightOrderCreationLocks.has(orderCreationLockKey)) {
+        orderCreationLockKey = null; // Don't release the active owner's lock in finally
+        return res.status(409).json({
+          success: false,
+          code: 'ORDER_CREATION_IN_PROGRESS',
+          error: 'A payment order is already being initialized for this checkout session. Please wait a moment.'
+        });
+      }
+      inFlightOrderCreationLocks.add(orderCreationLockKey);
+    }
+
+    if (!isPlatformOrder && cleanCheckoutSessionId && isSharedPoolConfigured()) {
       const canonicalShopId = await resolvePrintFlowShopId(targetSubShopId || effectiveShopId || '');
-      const reusableOrder = await getPaymentRepository().getUnpaidOrderByCheckoutSession(
+      const existingPaid = await getPaymentRepository().getPaidOrderByCheckoutSession(
         cleanCheckoutSessionId,
         canonicalShopId
       );
-      if (
-        reusableOrder &&
-        reusableOrder.status === 'CREATED' &&
-        reusableOrder.amountMinor === amountInPaise &&
-        reusableOrder.providerAccountRef === targetKeyId &&
-        (!resolvedStagedJob || !reusableOrder.stagedJobId || reusableOrder.stagedJobId === resolvedStagedJob.id)
-      ) {
-        if (resolvedStagedJob) {
-          await linkRazorpayOrderToStagedJob({
-            stagedJobId: resolvedStagedJob.id,
-            checkoutSessionId: cleanCheckoutSessionId,
-            shopId: canonicalShopId,
-            orderId: reusableOrder.providerOrderId
-          }).catch(() => {});
-        }
-        return res.json({
-          success: true,
-          reused: true,
-          order_id: reusableOrder.providerOrderId,
-          orderId: reusableOrder.providerOrderId,
-          id: reusableOrder.providerOrderId,
-          amount: reusableOrder.amountMinor,
-          currency: reusableOrder.currency,
-          key_id: targetKeyId,
-          mode: targetMode,
-          flow: 'counter_print',
-          checkoutSessionId: cleanCheckoutSessionId,
-          stagedJobId: resolvedStagedJob?.id || reusableOrder.stagedJobId || undefined,
-          receipt: orderReceipt
+      if (existingPaid) {
+        return res.status(409).json({
+          success: false,
+          code: 'CHECKOUT_ALREADY_PAID',
+          orderId: existingPaid.providerOrderId,
+          error: 'This checkout session has already been paid. Duplicate payment orders are blocked.'
         });
+      }
+
+      if (!forceNewOrder) {
+        const reusableOrder = await getPaymentRepository().getUnpaidOrderByCheckoutSession(
+          cleanCheckoutSessionId,
+          canonicalShopId
+        );
+        if (
+          reusableOrder &&
+          reusableOrder.status === 'CREATED' &&
+          reusableOrder.amountMinor === amountInPaise &&
+          reusableOrder.providerAccountRef === targetKeyId &&
+          (!resolvedStagedJob || !reusableOrder.stagedJobId || reusableOrder.stagedJobId === resolvedStagedJob.id)
+        ) {
+          if (resolvedStagedJob) {
+            await linkRazorpayOrderToStagedJob({
+              stagedJobId: resolvedStagedJob.id,
+              checkoutSessionId: cleanCheckoutSessionId,
+              shopId: canonicalShopId,
+              orderId: reusableOrder.providerOrderId
+            }).catch(() => {});
+          }
+          return res.json({
+            success: true,
+            reused: true,
+            order_id: reusableOrder.providerOrderId,
+            orderId: reusableOrder.providerOrderId,
+            id: reusableOrder.providerOrderId,
+            amount: reusableOrder.amountMinor,
+            currency: reusableOrder.currency,
+            key_id: targetKeyId,
+            mode: targetMode,
+            flow: 'counter_print',
+            checkoutSessionId: cleanCheckoutSessionId,
+            stagedJobId: resolvedStagedJob?.id || reusableOrder.stagedJobId || undefined,
+            receipt: orderReceipt
+          });
+        }
       }
     }
 
@@ -4379,7 +5155,7 @@ app.post(['/api/create-order', '/api/payment/create-order'], createRateLimiter(3
     try {
       razorpayOrder = await activeRzp.orders.create({
         amount: amountInPaise,
-        currency: String(currency || 'INR').toUpperCase(),
+        currency: normalizedCurrency,
         receipt: orderReceipt,
         notes: sanitizedNotes
       });
@@ -4414,20 +5190,20 @@ app.post(['/api/create-order', '/api/payment/create-order'], createRateLimiter(3
       const canonicalShopId = await resolvePrintFlowShopId(targetSubShopId || effectiveShopId || '');
       try {
         await getPaymentRepository().createPaymentOrder({
-          jobId: printJobId || undefined,
+          jobId: cleanPrintJobId || undefined,
           shopId: canonicalShopId,
           purpose: isPlatformOrder ? 'SUBSCRIPTION' : 'PRINT_JOB',
           providerOrderId: razorpayOrder.id,
           providerAccountRef: targetKeyId,
           amountMinor: amountInPaise,
-          currency: String(currency || 'INR').toUpperCase(),
+          currency: normalizedCurrency,
           idempotencyKey: crypto.randomUUID(),
           checkoutSessionId: cleanCheckoutSessionId,
           stagedJobId: resolvedStagedJob?.id || cleanStagedJobId,
           metadata: {
             receipt: orderReceipt,
             notes: Object.keys(sanitizedNotes).length > 0 ? sanitizedNotes : undefined,
-            allowPendingJob: !printJobId,
+            allowPendingJob: !cleanPrintJobId,
             planId: targetPlanId || undefined,
             billingPeriod: isPlatformOrder ? billingPeriod : undefined,
             shopId: canonicalShopId,
@@ -4505,6 +5281,10 @@ app.post(['/api/create-order', '/api/payment/create-order'], createRateLimiter(3
       success: false,
       error: 'Failed to create Razorpay order'
     });
+  } finally {
+    if (orderCreationLockKey) {
+      inFlightOrderCreationLocks.delete(orderCreationLockKey);
+    }
   }
 });
 
@@ -5150,9 +5930,32 @@ app.post('/api/payment/reconcile', createRateLimiter(45, 60_000, { bucketKey: 'p
 // ============================================================================
 // 3. SECURE FILE UPLOAD & TENANT STORAGE VALIDATION (MAGIC BYTES & PRIVATE VAULT)
 // ============================================================================
-app.post('/api/upload', createRateLimiter(30, 60_000, { bucketKey: 'file-upload' }), async (req: Request, res: Response) => {
+const SHORT_LIVED_DOWNLOAD_TOKEN_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+function timingSafeHexEquals(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false;
+  const providedBuf = Buffer.from(provided, 'utf8');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  if (providedBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(providedBuf, expectedBuf);
+}
+
+app.post('/api/upload', enforceUploadContentLengthLimit('json'), createRateLimiter(30, 60_000, { bucketKey: 'file-upload', persistent: true }), async (req: Request, res: Response) => {
   try {
-    const { filename, fileBase64, shopId, jobId, declaredMime } = req.body;
+    // P0-07: Authenticated Shop Owner or Super Admin required for direct /api/upload.
+    // Guest QR customers use the bounded /api/customer/staged-files* flow instead.
+    const user = (req as any).authenticatedUser as ServerSession | undefined;
+    if (!user) {
+      return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', error: 'Authentication required to upload files.' });
+    }
+    if (user.role !== 'SHOP_OWNER' && user.role !== 'ADMIN') {
+      return res.status(403).json({ success: false, code: 'FORBIDDEN_ROLE', error: 'Unauthorized role for direct file upload.' });
+    }
+    if (user.role === 'ADMIN' && ((user.authScope && user.authScope !== 'FULL') || (IS_PRODUCTION && !user.isMfaVerified))) {
+      return res.status(403).json({ success: false, code: 'ADMIN_MFA_REQUIRED', error: 'MFA verification required.' });
+    }
+
+    const { filename, fileBase64, shopId, jobId, declaredMime } = req.body || {};
 
     if (!filename || typeof filename !== 'string') {
       return res.status(400).json({ success: false, error: 'Filename is required' });
@@ -5160,12 +5963,29 @@ app.post('/api/upload', createRateLimiter(30, 60_000, { bucketKey: 'file-upload'
     if (!fileBase64 || typeof fileBase64 !== 'string') {
       return res.status(400).json({ success: false, error: 'File binary/base64 payload is required' });
     }
-    if (!shopId || typeof shopId !== 'string') {
+
+    const rawShopId = typeof shopId === 'string' && shopId.trim() ? shopId.trim() : (user.role === 'SHOP_OWNER' ? user.shopId : '');
+    if (!rawShopId) {
       return res.status(400).json({ success: false, error: 'Target shopId is required' });
     }
 
+    const canonicalTargetShopId = await resolvePrintFlowShopId(rawShopId);
+    if (user.role === 'SHOP_OWNER') {
+      if (!user.shopId) {
+        return res.status(403).json({ success: false, code: 'MISSING_SHOP_BOUNDARY', error: 'Authenticated shop account is missing a shop boundary.' });
+      }
+      const canonicalOwnerShopId = await resolvePrintFlowShopId(user.shopId);
+      if (canonicalOwnerShopId !== canonicalTargetShopId) {
+        return res.status(403).json({
+          success: false,
+          code: 'CROSS_TENANT_FORBIDDEN',
+          error: 'Tenant Isolation Violation: You cannot upload files to another shop.'
+        });
+      }
+    }
+
     // Advisory check: allow file uploads to queue even if agent is offline
-    const uploadAvailability = await getShopAgentAvailability(shopId).catch(() => null);
+    await getShopAgentAvailability(canonicalTargetShopId).catch(() => null);
 
     // Decode base64 payload safely
     const cleanBase64 = fileBase64.replace(/^data:[^;]+;base64,/, '');
@@ -5175,7 +5995,7 @@ app.post('/api/upload', createRateLimiter(30, 60_000, { bucketKey: 'file-upload'
       buffer,
       filename,
       declaredMime,
-      shopId,
+      shopId: canonicalTargetShopId,
       jobId: jobId || `job_${Date.now()}`,
       maxSizeBytes: getEffectiveUploadMaxBytes()
     });
@@ -5192,6 +6012,15 @@ app.post('/api/upload', createRateLimiter(30, 60_000, { bucketKey: 'file-upload'
       });
     }
 
+    const inspection = await inspectDocumentAsync(buffer, validation.sanitizedFilename!);
+    if (!inspection.isValid || !inspection.pageCount) {
+      return res.status(400).json({
+        success: false,
+        code: inspection.code || (inspection.isEncrypted ? 'CORRUPT_DOCUMENT' : 'INVALID_CONTENT'),
+        error: inspection.error || 'Document failed structural inspection.'
+      });
+    }
+
     const fileId = `file_${crypto.randomBytes(8).toString('hex')}`;
     const cleanJobId = jobId || `job_${Date.now()}`;
     const storageKey = validation.storageKey!;
@@ -5202,7 +6031,7 @@ app.post('/api/upload', createRateLimiter(30, 60_000, { bucketKey: 'file-upload'
     }
 
     // 1. Authoritative subscription storage quota check & atomic reservation
-    const quotaCheck = await reserveStorageQuota(shopId, buffer.length);
+    const quotaCheck = await reserveStorageQuota(canonicalTargetShopId, buffer.length);
     if (!quotaCheck.success) {
       return res.status(403).json({
         success: false,
@@ -5214,11 +6043,11 @@ app.post('/api/upload', createRateLimiter(30, 60_000, { bucketKey: 'file-upload'
     }
 
     const ext = path.extname(validation.sanitizedFilename!) || '.pdf';
-    const objectPath = buildObjectPath(shopId, cleanJobId, fileId, ext);
+    const objectPath = buildObjectPath(canonicalTargetShopId, cleanJobId, fileId, ext);
 
     try {
       await storageProvider.upload({
-        shopId,
+        shopId: canonicalTargetShopId,
         jobId: cleanJobId,
         fileId,
         extension: ext,
@@ -5228,27 +6057,27 @@ app.post('/api/upload', createRateLimiter(30, 60_000, { bucketKey: 'file-upload'
 
       await getGuestCheckoutRepository().persistUploadedFileMetadata({
         jobId: cleanJobId,
-        shopId,
+        shopId: canonicalTargetShopId,
         fileId,
         objectPath,
         originalFilename: validation.sanitizedFilename!,
         mimeType: validation.detectedMime!,
         sizeBytes: buffer.length,
         sha256: crypto.createHash('sha256').update(buffer).digest('hex'),
-        verifiedPageCount: 1
+        verifiedPageCount: inspection.pageCount
       });
 
       // Commit reservation to used storage
-      await commitStorageUpload(shopId, buffer.length);
+      await commitStorageUpload(canonicalTargetShopId, buffer.length);
     } catch (uploadErr) {
       // Compensate and release reservation on failure
-      await releaseStorageReservation(shopId, buffer.length).catch(() => {});
+      await releaseStorageReservation(canonicalTargetShopId, buffer.length).catch(() => {});
       throw uploadErr;
     }
 
-    // Generate signed download token (valid 1 hour)
-    const expiresAt = Date.now() + 3600000;
-    const tokenPayload = `${shopId}|${cleanJobId}|${fileId}|${expiresAt}`;
+    // Generate short-lived signed download token (10 minutes)
+    const expiresAt = Date.now() + SHORT_LIVED_DOWNLOAD_TOKEN_TTL_MS;
+    const tokenPayload = `${canonicalTargetShopId}|${cleanJobId}|${fileId}|${expiresAt}`;
     const signature = crypto.createHmac('sha256', STORAGE_SIGN_SECRET).update(tokenPayload).digest('hex');
     const signedToken = `${expiresAt}.${signature}`;
 
@@ -5258,23 +6087,25 @@ app.post('/api/upload', createRateLimiter(30, 60_000, { bucketKey: 'file-upload'
       filename: validation.sanitizedFilename,
       mimeType: validation.detectedMime,
       sizeBytes: buffer.length,
+      verifiedPageCount: inspection.pageCount,
       storageKey,
       signedDownloadToken: signedToken,
       expiresAt: new Date(expiresAt).toISOString(),
-      downloadUrl: `/api/storage/files/${encodeURIComponent(shopId)}/${encodeURIComponent(cleanJobId)}/${encodeURIComponent(fileId)}?token=${encodeURIComponent(signedToken)}`,
-      malwareScanStatus: 'SIGNATURE_VERIFIED_CLEAN',
-      malwareScannerNote: 'File signature & binary structure validated. Static heuristic scan passed.'
+      downloadUrl: `/api/storage/files/${encodeURIComponent(canonicalTargetShopId)}/${encodeURIComponent(cleanJobId)}/${encodeURIComponent(fileId)}?token=${encodeURIComponent(signedToken)}`,
+      malwareScanStatus: 'STRUCTURAL_VALIDATION_ONLY',
+      malwareScanned: false,
+      malwareScannerNote: 'Magic bytes, PDF structure, page count, and active-content checks passed. Inline antivirus malware scanning is not performed.'
     });
   } catch (error: any) {
     return res.status(500).json({ success: false, error: 'File processing error' });
   }
 });
 
-// Secure Private File Download: Enforces Tenant IDOR & Signed Token Check
+// Secure Private File Download: Enforces Mandatory Caller Authorization, Tenant Isolation & Timing-Safe Signed Token
 app.get('/api/storage/files/:shopId/:jobId/:fileId', createRateLimiter(60, 60_000, { bucketKey: 'storage-file-download' }), async (req: Request, res: Response) => {
   try {
     const { shopId, jobId, fileId } = req.params;
-    const token = req.query.token as string;
+    const token = (req.headers['x-download-token'] as string | undefined) || (req.query.token as string | undefined);
 
     // Check signed token
     if (!token || !token.includes('.')) {
@@ -5290,25 +6121,52 @@ app.get('/api/storage/files/:shopId/:jobId/:fileId', createRateLimiter(60, 60_00
     const expectedPayload = `${shopId}|${jobId}|${fileId}|${expiresAtStr}`;
     const expectedSig = crypto.createHmac('sha256', STORAGE_SIGN_SECRET).update(expectedPayload).digest('hex');
 
-    if (signature !== expectedSig) {
+    if (!timingSafeHexEquals(signature || '', expectedSig)) {
       return res.status(403).json({ success: false, error: 'Tampered download token.' });
     }
 
-    // Server-Side Authorization & Tenant Isolation Check (BOLA / IDOR Defense)
+    // P0-07: Mandatory Server-Side Authorization & Tenant Isolation Check (BOLA / IDOR Defense)
+    // A valid signed URL alone is NEVER sufficient without caller authorization.
     const authenticatedUser = (req as any).authenticatedUser as ServerSession | undefined;
     const agentToken = req.headers['x-agent-token'] as string | undefined;
     const agentId = req.headers['x-agent-id'] as string | undefined;
+    const trackingToken = req.headers['x-print-tracking-token'] as string | undefined;
 
-    // 1. Authenticated User (Shop Owner or Admin)
+    const canonicalTargetShopId = await resolvePrintFlowShopId(shopId).catch(() => shopId);
+    let isCallerAuthorized = false;
+
+    // 1. Authenticated User (Shop Owner or MFA-verified Admin)
     if (authenticatedUser) {
-      if (authenticatedUser.role !== 'ADMIN' && authenticatedUser.shopId !== shopId) {
+      if (authenticatedUser.role === 'ADMIN') {
+        if ((authenticatedUser.authScope && authenticatedUser.authScope !== 'FULL') || (IS_PRODUCTION && !authenticatedUser.isMfaVerified)) {
+          return res.status(403).json({
+            success: false,
+            code: 'ADMIN_MFA_REQUIRED',
+            error: 'MFA verification is required for Super Admin document access.'
+          });
+        }
+        isCallerAuthorized = true;
+      } else if (authenticatedUser.role === 'SHOP_OWNER') {
+        const canonicalUserShopId = authenticatedUser.shopId
+          ? await resolvePrintFlowShopId(authenticatedUser.shopId).catch(() => authenticatedUser.shopId!)
+          : '';
+        if (!canonicalUserShopId || (authenticatedUser.shopId !== shopId && canonicalUserShopId !== canonicalTargetShopId)) {
+          return res.status(403).json({
+            success: false,
+            code: 'CROSS_TENANT_FORBIDDEN',
+            error: 'Tenant Isolation Violation: You are not authorized to download files belonging to another shop.'
+          });
+        }
+        isCallerAuthorized = true;
+      } else {
         return res.status(403).json({
           success: false,
-          error: 'Tenant Isolation Violation: You are not authorized to download files belonging to another shop.'
+          code: 'FORBIDDEN_ROLE',
+          error: 'Your account role is not permitted to download private shop documents.'
         });
       }
     }
-    // 2. Electron Agent with M2M credentials
+    // 2. Electron Print Agent with M2M credentials bound to :shopId
     else if (agentToken && agentId) {
       const agentCheck = await authenticatePrintAgent({ agentId, token: agentToken, targetShopId: shopId });
       if (!agentCheck.valid) {
@@ -5317,16 +6175,39 @@ app.get('/api/storage/files/:shopId/:jobId/:fileId', createRateLimiter(60, 60_00
           error: `Agent Access Denied: ${agentCheck.error}`
         });
       }
+      isCallerAuthorized = true;
+    }
+    // 3. Guest customer with cryptographic job tracking token bound to :jobId and :shopId
+    else if (trackingToken && trackingToken.length <= 128 && isSharedPoolConfigured()) {
+      const guestAuth = await getGuestCheckoutRepository().verifyGuestToken(jobId, trackingToken).catch(() => ({ valid: false } as any));
+      if (guestAuth?.valid && (!guestAuth.shopId || guestAuth.shopId === shopId || guestAuth.shopId === canonicalTargetShopId)) {
+        isCallerAuthorized = true;
+      } else {
+        return res.status(403).json({
+          success: false,
+          code: 'INVALID_TRACKING_TOKEN',
+          error: 'Tracking token is invalid for this document.'
+        });
+      }
     }
 
-    // Locate file in storage: check durable uploaded_files in Neon + Supabase Storage
+    if (!isCallerAuthorized) {
+      return res.status(401).json({
+        success: false,
+        code: 'AUTH_REQUIRED',
+        error: 'Authentication is required to access private customer documents.'
+      });
+    }
+
+    // Locate file in storage: check durable uploaded_files in PostgreSQL + Supabase Storage
     if (!isSharedPoolConfigured()) {
       return res.status(503).json({ success: false, error: 'Database is required for document retrieval.' });
     }
 
     try {
       const dbFile = await getGuestCheckoutRepository().getUploadedFileById(jobId, fileId);
-      if (dbFile && dbFile.shopId === shopId && dbFile.uploadState !== 'DELETED') {
+      const dbFileShopCanonical = dbFile ? await resolvePrintFlowShopId(dbFile.shopId).catch(() => dbFile.shopId) : '';
+      if (dbFile && (dbFile.shopId === shopId || dbFileShopCanonical === canonicalTargetShopId) && dbFile.uploadState !== 'DELETED') {
         if (!getStorageProvider().isConfigured()) {
           return res.status(503).json({
             success: false,
@@ -5335,6 +6216,8 @@ app.get('/api/storage/files/:shopId/:jobId/:fileId', createRateLimiter(60, 60_00
         }
         const buffer = await getStorageProvider().download(dbFile.objectPath);
         res.setHeader('Content-Type', dbFile.mimeType);
+        res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+        res.setHeader('Pragma', 'no-cache');
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(dbFile.originalFilename)}"`);
         return res.send(buffer);
@@ -5360,17 +6243,45 @@ app.get('/api/storage/files/:shopId/:jobId/:fileId', createRateLimiter(60, 60_00
 
 /**
  * Imports a remote print file by URL with strict Anti-SSRF, DNS Rebinding defense,
- * size capping, and binary signature verification.
+ * authenticated tenant isolation, quota enforcement, size capping, and binary signature verification.
  */
 app.post('/api/fetch-remote-document', createRateLimiter(15, 60_000, { bucketKey: 'fetch-remote-document' }), async (req: Request, res: Response) => {
   try {
-    const { url, shopId, jobId, filename } = req.body;
+    // P0-07: Require authenticated Shop Owner or Super Admin to prevent unauthenticated SSRF/storage abuse
+    const user = (req as any).authenticatedUser as ServerSession | undefined;
+    if (!user) {
+      return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', error: 'Authentication required to import remote documents.' });
+    }
+    if (user.role !== 'SHOP_OWNER' && user.role !== 'ADMIN') {
+      return res.status(403).json({ success: false, code: 'FORBIDDEN_ROLE', error: 'Unauthorized role for remote document import.' });
+    }
+    if (user.role === 'ADMIN' && ((user.authScope && user.authScope !== 'FULL') || (IS_PRODUCTION && !user.isMfaVerified))) {
+      return res.status(403).json({ success: false, code: 'ADMIN_MFA_REQUIRED', error: 'MFA verification required.' });
+    }
+
+    const { url, shopId, jobId, filename } = req.body || {};
 
     if (!url || typeof url !== 'string') {
       return res.status(400).json({ success: false, error: 'Remote URL is required' });
     }
-    if (!shopId || typeof shopId !== 'string') {
+    const rawShopId = typeof shopId === 'string' && shopId.trim() ? shopId.trim() : (user.role === 'SHOP_OWNER' ? user.shopId : '');
+    if (!rawShopId) {
       return res.status(400).json({ success: false, error: 'Target shopId is required' });
+    }
+
+    const canonicalTargetShopId = await resolvePrintFlowShopId(rawShopId);
+    if (user.role === 'SHOP_OWNER') {
+      if (!user.shopId) {
+        return res.status(403).json({ success: false, code: 'MISSING_SHOP_BOUNDARY', error: 'Shop boundary missing.' });
+      }
+      const canonicalOwnerShopId = await resolvePrintFlowShopId(user.shopId);
+      if (canonicalOwnerShopId !== canonicalTargetShopId) {
+        return res.status(403).json({
+          success: false,
+          code: 'CROSS_TENANT_FORBIDDEN',
+          error: 'Tenant Isolation Violation: You cannot import documents into another shop.'
+        });
+      }
     }
 
     // SSRF Validation & Safe Fetch
@@ -5400,7 +6311,7 @@ app.post('/api/fetch-remote-document', createRateLimiter(15, 60_000, { bucketKey
       buffer: fetchResult.buffer,
       filename: safeFilename,
       declaredMime: (fetchResult.headers['content-type'] as string) || 'application/pdf',
-      shopId,
+      shopId: canonicalTargetShopId,
       jobId: cleanJobId,
       maxSizeBytes: getEffectiveUploadMaxBytes()
     });
@@ -5412,46 +6323,69 @@ app.post('/api/fetch-remote-document', createRateLimiter(15, 60_000, { bucketKey
       });
     }
 
-    const fileId = `file_${crypto.randomBytes(8).toString('hex')}`;
-    const storageKey = uploadCheck.storageKey!;
+    const inspection = await inspectDocumentAsync(fetchResult.buffer, safeFilename);
+    if (!inspection.isValid || !inspection.pageCount) {
+      return res.status(400).json({
+        success: false,
+        code: inspection.code || 'INVALID_CONTENT',
+        error: inspection.error || 'Imported document failed structural inspection'
+      });
+    }
 
+    const fileId = `file_${crypto.randomBytes(8).toString('hex')}`;
     const storageProvider = getStorageProvider();
     if (!storageProvider.isConfigured() || !isSharedPoolConfigured()) {
       return res.status(503).json({ success: false, error: 'Durable private document storage is required.' });
     }
 
+    const quotaCheck = await reserveStorageQuota(canonicalTargetShopId, fetchResult.buffer.length);
+    if (!quotaCheck.success) {
+      return res.status(403).json({
+        success: false,
+        code: quotaCheck.code || 'STORAGE_QUOTA_EXCEEDED',
+        error: quotaCheck.error || 'Shop storage quota limit reached.'
+      });
+    }
+
     const ext = path.extname(safeFilename) || '.pdf';
-    const objectPath = buildObjectPath(shopId, cleanJobId, fileId, ext);
+    const objectPath = buildObjectPath(canonicalTargetShopId, cleanJobId, fileId, ext);
 
-    await storageProvider.upload({
-      shopId,
-      jobId: cleanJobId,
-      fileId,
-      extension: ext,
-      buffer: fetchResult.buffer,
-      contentType: uploadCheck.detectedMime!
-    });
+    try {
+      await storageProvider.upload({
+        shopId: canonicalTargetShopId,
+        jobId: cleanJobId,
+        fileId,
+        extension: ext,
+        buffer: fetchResult.buffer,
+        contentType: uploadCheck.detectedMime!
+      });
 
-    await getGuestCheckoutRepository().persistUploadedFileMetadata({
-      jobId: cleanJobId,
-      shopId,
-      fileId,
-      objectPath,
-      originalFilename: safeFilename,
-      mimeType: uploadCheck.detectedMime!,
-      sizeBytes: fetchResult.buffer.length,
-      sha256: crypto.createHash('sha256').update(fetchResult.buffer).digest('hex'),
-      verifiedPageCount: 1
-    });
+      await getGuestCheckoutRepository().persistUploadedFileMetadata({
+        jobId: cleanJobId,
+        shopId: canonicalTargetShopId,
+        fileId,
+        objectPath,
+        originalFilename: safeFilename,
+        mimeType: uploadCheck.detectedMime!,
+        sizeBytes: fetchResult.buffer.length,
+        sha256: crypto.createHash('sha256').update(fetchResult.buffer).digest('hex'),
+        verifiedPageCount: inspection.pageCount
+      });
 
-    const expiresAt = Date.now() + 3600000;
-    const tokenPayload = `${shopId}|${cleanJobId}|${fileId}|${expiresAt}`;
+      await commitStorageUpload(canonicalTargetShopId, fetchResult.buffer.length);
+    } catch (uploadErr) {
+      await releaseStorageReservation(canonicalTargetShopId, fetchResult.buffer.length).catch(() => {});
+      throw uploadErr;
+    }
+
+    const expiresAt = Date.now() + SHORT_LIVED_DOWNLOAD_TOKEN_TTL_MS;
+    const tokenPayload = `${canonicalTargetShopId}|${cleanJobId}|${fileId}|${expiresAt}`;
     const signature = crypto.createHmac('sha256', STORAGE_SIGN_SECRET).update(tokenPayload).digest('hex');
     const signedToken = `${expiresAt}.${signature}`;
 
     logger.info('Remote document safely imported with SSRF protection', {
       requestId: (req as any).requestId,
-      shopId,
+      shopId: canonicalTargetShopId,
       jobId: cleanJobId,
       fileId,
       bytes: fetchResult.buffer.length
@@ -5461,11 +6395,13 @@ app.post('/api/fetch-remote-document', createRateLimiter(15, 60_000, { bucketKey
       success: true,
       fileId,
       jobId: cleanJobId,
-      shopId,
+      shopId: canonicalTargetShopId,
       filename: uploadCheck.sanitizedFilename,
       mime: uploadCheck.detectedMime,
       bytes: fetchResult.buffer.length,
-      downloadUrl: `/api/storage/files/${shopId}/${cleanJobId}/${fileId}?token=${signedToken}`
+      verifiedPageCount: inspection.pageCount,
+      expiresAt: new Date(expiresAt).toISOString(),
+      downloadUrl: `/api/storage/files/${encodeURIComponent(canonicalTargetShopId)}/${encodeURIComponent(cleanJobId)}/${encodeURIComponent(fileId)}?token=${encodeURIComponent(signedToken)}`
     });
   } catch (err: any) {
     logger.error('Failed to fetch remote document', {
@@ -5537,36 +6473,232 @@ app.post('/api/admin/audit-logs/purge', createRateLimiter(5, 60_000, { bucketKey
 
 
 // ============================================================================
-// 3. RAZORPAY WEBHOOK HANDLER (IDEMPOTENT & SIGNATURE-VERIFIED)
+// 3. RAZORPAY WEBHOOK HANDLER & TRANSACTIONAL OUTBOX WORKER (P1-10 HARDENED)
 // ============================================================================
+let paymentActivationWorkerRunning = false;
+
+/**
+ * Processes due paid-order activation jobs from public.payment_activation_outbox.
+ * Uses FOR UPDATE SKIP LOCKED in PostgreSQL, atomic payment verification, and
+ * idempotent staged print job activation with exponential backoff retries.
+ */
+async function processPaymentActivationOutboxBatch(maxItems = 10): Promise<{
+  claimed: number;
+  completed: number;
+  retried: number;
+  deadLettered: number;
+}> {
+  if (paymentActivationWorkerRunning || !isSharedPoolConfigured()) {
+    return { claimed: 0, completed: 0, retried: 0, deadLettered: 0 };
+  }
+  paymentActivationWorkerRunning = true;
+  let claimed = 0;
+  let completed = 0;
+  let retried = 0;
+  let deadLettered = 0;
+
+  try {
+    const paymentRepo = getPaymentRepository();
+    const dueJobs = await paymentRepo.claimDueActivationOutboxJobs(maxItems);
+    claimed = dueJobs.length;
+
+    for (const item of dueJobs) {
+      try {
+        let verifiedOrder: PaymentOrderRecord | null = null;
+        try {
+          verifiedOrder = await paymentRepo.getPaymentOrderByProviderId(item.providerOrderId);
+        } catch {
+          verifiedOrder = null;
+        }
+
+        // 1. Atomically record payment verification in payment_orders + payment_transactions + print_jobs
+        if (verifiedOrder) {
+          const amountToVerify = item.amountMinor > 0 ? item.amountMinor : verifiedOrder.amountMinor;
+          await paymentRepo.executeAtomicPaymentVerification({
+            providerOrderId: item.providerOrderId,
+            providerPaymentId: item.providerPaymentId,
+            providerSignatureHash: item.signatureHash,
+            amountMinor: amountToVerify,
+            currency: item.currency || 'INR',
+            paymentMethod: item.paymentMethod || 'upi'
+          });
+        }
+
+        const effectiveShopId = verifiedOrder?.shopId || item.shopId || undefined;
+        const isSubscriptionOrder = verifiedOrder?.purpose === 'SUBSCRIPTION';
+
+        // 2. Activate staged print job (idempotent: never creates duplicate print jobs)
+        let activatedJobId: string | null = verifiedOrder?.jobId || null;
+        if (!isSubscriptionOrder) {
+          const activationResult = await activateStagedPrintAgentJob({
+            orderId: item.providerOrderId,
+            paymentId: item.providerPaymentId,
+            shopId: effectiveShopId
+          });
+
+          if (activationResult?.job) {
+            activatedJobId = activationResult.job.id;
+            logger.info('Payment activation outbox job activated print job cleanly', {
+              outboxId: item.id,
+              eventId: item.eventId,
+              providerOrderId: item.providerOrderId,
+              providerPaymentId: item.providerPaymentId,
+              jobId: activatedJobId,
+              shopId: activationResult.job.shopId,
+              alreadyDispatched: activationResult.alreadyDispatched,
+              attempt: item.attempts
+            });
+            emitShopQueueEvent(activationResult.job.shopId, {
+              type: 'JOB_QUEUED',
+              jobId: activatedJobId,
+              status: activationResult.job.printStatus
+            });
+          } else if (!verifiedOrder) {
+            // Webhook arrived before payment_order / staged job finished persisting — retry with backoff
+            throw new Error(
+              `Order '${item.providerOrderId}' not yet linked to a staged print job; scheduling retry.`
+            );
+          } else if (verifiedOrder.stagedJobId || verifiedOrder.checkoutSessionId) {
+            throw new Error(
+              `Staged print job activation returned empty for paid order '${item.providerOrderId}'; scheduling retry.`
+            );
+          }
+        }
+
+        await paymentRepo.completeActivationOutboxJob({
+          outboxId: item.id,
+          eventId: item.eventId,
+          activatedJobId
+        });
+        completed++;
+      } catch (err: any) {
+        const errMessage = err instanceof Error ? err.message : String(err || 'Unknown activation error');
+        const isTerminalAmountMismatch = /amount mismatch|currency mismatch|tenant isolation violation/i.test(errMessage);
+        const failRes = await paymentRepo
+          .failActivationOutboxJob({
+            outboxId: item.id,
+            eventId: item.eventId,
+            attempts: item.attempts,
+            maxAttempts: item.maxAttempts,
+            errorMessage: errMessage,
+            terminal: isTerminalAmountMismatch
+          })
+          .catch(() => ({ status: 'FAILED_RETRYABLE' as const, nextDelaySeconds: 30 }));
+
+        if (failRes.status === 'DEAD_LETTER') {
+          deadLettered++;
+          logger.error('CRITICAL: Payment activation outbox job reached terminal DEAD_LETTER state', {
+            outboxId: item.id,
+            eventId: item.eventId,
+            providerOrderId: item.providerOrderId,
+            providerPaymentId: item.providerPaymentId,
+            shopId: item.shopId || undefined,
+            attempts: item.attempts,
+            error: errMessage
+          });
+        } else {
+          retried++;
+          logger.warn('Payment activation outbox job failed; scheduled for automatic retry', {
+            outboxId: item.id,
+            eventId: item.eventId,
+            providerOrderId: item.providerOrderId,
+            providerPaymentId: item.providerPaymentId,
+            attempt: item.attempts,
+            maxAttempts: item.maxAttempts,
+            nextDelaySeconds: failRes.nextDelaySeconds,
+            error: errMessage
+          });
+        }
+      }
+    }
+  } catch (workerErr: any) {
+    if (!isDatabaseNetworkError(workerErr)) {
+      logger.warn('Payment activation outbox worker cycle notice', { error: deepRedact(workerErr) });
+    }
+  } finally {
+    paymentActivationWorkerRunning = false;
+  }
+
+  return { claimed, completed, retried, deadLettered };
+}
+
+const paymentOutboxWorkerTimer = setInterval(() => {
+  if (isSharedPoolConfigured()) {
+    void processPaymentActivationOutboxBatch(10);
+  }
+}, 15_000);
+if (paymentOutboxWorkerTimer.unref) {
+  paymentOutboxWorkerTimer.unref();
+}
+
 app.post('/api/payment/webhook', createRateLimiter(180, 60_000, { bucketKey: 'payment-webhook' }), async (req: Request, res: Response) => {
   try {
-    const signature = req.headers['x-razorpay-signature'] as string;
-    const eventId = req.headers['x-razorpay-event-id'] as string;
+    const signature = typeof req.headers['x-razorpay-signature'] === 'string'
+      ? req.headers['x-razorpay-signature'].trim()
+      : '';
+    const headerEventId = typeof req.headers['x-razorpay-event-id'] === 'string'
+      ? req.headers['x-razorpay-event-id'].trim()
+      : '';
 
-    const rawPayload = (req as any).rawBody
-      ? (req as any).rawBody.toString('utf8')
-      : (typeof req.body === 'string' ? req.body : JSON.stringify(req.body));
-
-    // Cryptographic signature verification using raw payload
-    const platformConfig = await getPlatformPaymentConfig();
-    const webhookSecretsToTry = [
-      process.env.RAZORPAY_WEBHOOK_SECRET,
-      platformConfig?.webhookSecret,
-      RAZORPAY_WEBHOOK_SECRET
-    ].filter(Boolean) as string[];
+    // P1-10: Always verify signature against the EXACT raw request body bytes.
+    const rawBodyBuf = (req as any).rawBody as Buffer | undefined;
+    if (!rawBodyBuf || !Buffer.isBuffer(rawBodyBuf) || rawBodyBuf.length === 0) {
+      logger.warn('Webhook rejected: exact raw request body unavailable for HMAC verification', {
+        requestId: (req as any).requestId,
+        eventId: headerEventId || undefined,
+        path: req.path
+      });
+      return res.status(400).json({
+        success: false,
+        code: 'RAW_BODY_REQUIRED',
+        error: 'Raw request body is required for cryptographic webhook verification.'
+      });
+    }
 
     if (!signature) {
-      logger.warn('Webhook received without x-razorpay-signature header', { eventId, path: req.path });
-      return res.status(400).json({ success: false, error: 'Missing x-razorpay-signature header' });
+      logger.warn('Webhook received without x-razorpay-signature header', {
+        requestId: (req as any).requestId,
+        eventId: headerEventId || undefined,
+        path: req.path
+      });
+      return res.status(400).json({
+        success: false,
+        code: 'MISSING_SIGNATURE',
+        error: 'Missing x-razorpay-signature header'
+      });
+    }
+
+    const rawPayload = rawBodyBuf.toString('utf8');
+
+    // Cryptographic signature verification using exact raw bytes (never re-serialized JSON)
+    const platformConfig = await getPlatformPaymentConfig().catch(() => null);
+    const webhookSecretsToTry = Array.from(
+      new Set(
+        [
+          process.env.RAZORPAY_WEBHOOK_SECRET,
+          platformConfig?.webhookSecret,
+          RAZORPAY_WEBHOOK_SECRET
+        ]
+          .map((s) => (typeof s === 'string' ? s.trim() : ''))
+          .filter(Boolean)
+      )
+    );
+
+    if (webhookSecretsToTry.length === 0) {
+      logger.error('Webhook rejected: no RAZORPAY_WEBHOOK_SECRET configured on server', {
+        requestId: (req as any).requestId
+      });
+      return res.status(503).json({
+        success: false,
+        code: 'WEBHOOK_SECRET_NOT_CONFIGURED',
+        error: 'Webhook verification secret is not configured.'
+      });
     }
 
     let isSignatureValid = false;
     for (const secret of webhookSecretsToTry) {
-      if (!secret) continue;
-      const expected = crypto.createHmac('sha256', secret).update(rawPayload).digest('hex');
-      if (expected.length === signature.length &&
-          crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signature))) {
+      const expected = crypto.createHmac('sha256', secret).update(rawBodyBuf).digest('hex');
+      if (timingSafeHexEquals(signature, expected)) {
         isSignatureValid = true;
         break;
       }
@@ -5574,87 +6706,133 @@ app.post('/api/payment/webhook', createRateLimiter(180, 60_000, { bucketKey: 'pa
 
     if (!isSignatureValid) {
       logger.warn('Webhook signature verification failed', {
-        eventId,
+        requestId: (req as any).requestId,
+        eventId: headerEventId || undefined,
         path: req.path,
-        hasRawBody: Boolean((req as any).rawBody)
+        rawBodyLength: rawBodyBuf.length
       });
-      return res.status(400).json({ success: false, error: 'Invalid webhook signature' });
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_SIGNATURE',
+        error: 'Invalid webhook signature'
+      });
     }
 
-    // Durable idempotency check: prevent duplicate processing
-    if (eventId) {
-      const isNew = await recordWebhookEventDurably({
-        eventId,
-        eventType: req.body?.event || 'unknown',
-        rawPayload,
-        shopId: req.body?.payload?.payment?.entity?.notes?.shopId || undefined
+    // Require durable PostgreSQL persistence BEFORE returning HTTP 200.
+    // Returning 503 ensures Razorpay automatically retries rather than silently losing a paid print job.
+    if (!isSharedPoolConfigured()) {
+      logger.error('Webhook rejected with 503: PostgreSQL unavailable for durable outbox persistence', {
+        requestId: (req as any).requestId,
+        eventId: headerEventId || undefined
       });
-      if (!isNew) {
-        return res.status(200).json({ status: 'ok', message: 'Event already processed' });
-      }
+      return res.status(503).json({
+        success: false,
+        code: 'DATABASE_UNAVAILABLE',
+        error: 'Database temporarily unavailable. Please retry webhook delivery.'
+      });
     }
 
-    const { event, payload } = req.body;
+    const body = req.body || {};
+    const event = typeof body.event === 'string' ? body.event : 'unknown';
+    const payload = body.payload || {};
+    const payment = payload?.payment?.entity;
+    const order = payload?.order?.entity;
+    const subscription = payload?.subscription?.entity;
 
+    const effectiveOrderId = payment?.order_id || order?.id || undefined;
+    const effectivePaymentId = payment?.id || undefined;
+    const eventShopId =
+      payment?.notes?.shopId ||
+      order?.notes?.shopId ||
+      subscription?.notes?.shopId ||
+      undefined;
+
+    // Deterministic eventId fallback if x-razorpay-event-id header is omitted
+    const effectiveEventId =
+      headerEventId ||
+      `evt_${crypto
+        .createHash('sha256')
+        .update(`${event}:${effectiveOrderId || ''}:${effectivePaymentId || ''}:${rawPayload}`)
+        .digest('hex')
+        .slice(0, 40)}`;
+
+    const isPaymentSuccessEvent = event === 'payment.captured' || event === 'order.paid';
+    const sigHash = crypto.createHash('sha256').update(signature).digest('hex');
+
+    // 1. Atomically deduplicate webhook event & enqueue activation outbox in ONE PostgreSQL transaction
+    const txResult = await getPaymentRepository().recordWebhookAndEnqueueActivation({
+      eventId: effectiveEventId,
+      eventType: event,
+      rawPayload,
+      shopId: eventShopId,
+      activation:
+        isPaymentSuccessEvent && effectiveOrderId && effectivePaymentId
+          ? {
+              providerOrderId: effectiveOrderId,
+              providerPaymentId: effectivePaymentId,
+              amountMinor: Number(payment?.amount || order?.amount_paid || 0),
+              currency: String(payment?.currency || order?.currency || 'INR').toUpperCase(),
+              paymentMethod: String(payment?.method || 'upi'),
+              signatureHash: sigHash,
+              payload: {
+                event,
+                orderId: effectiveOrderId,
+                paymentId: effectivePaymentId,
+                shopId: eventShopId || null
+              }
+            }
+          : null
+    });
+
+    if (txResult.duplicate) {
+      logger.info('Duplicate Razorpay webhook delivery safely acknowledged without re-execution', {
+        requestId: (req as any).requestId,
+        eventId: effectiveEventId,
+        event
+      });
+      return res.status(200).json({
+        status: 'ok',
+        received: true,
+        duplicate: true,
+        message: 'Event already processed'
+      });
+    }
+
+    // 2. For payment capture events: event + outbox row are now durably committed in PostgreSQL!
+    // Trigger immediate asynchronous outbox processing (and periodic worker guarantees retry on failure).
+    if (isPaymentSuccessEvent) {
+      logger.info('Razorpay payment webhook durably persisted to transactional outbox', {
+        requestId: (req as any).requestId,
+        eventId: effectiveEventId,
+        event,
+        providerOrderId: effectiveOrderId,
+        providerPaymentId: effectivePaymentId,
+        outboxId: txResult.outboxId,
+        outboxDuplicate: txResult.outboxDuplicate
+      });
+      setImmediate(() => {
+        void processPaymentActivationOutboxBatch(10);
+      });
+      return res.status(200).json({
+        status: 'ok',
+        received: true,
+        durable: true,
+        outboxId: txResult.outboxId
+      });
+    }
+
+    // 3. Handle non-capture webhook events durably
     switch (event) {
-      // 1. Customer Print Job & Order Payment Captures
-      case 'payment.captured':
-      case 'order.paid': {
-        const payment = payload?.payment?.entity;
-        const order = payload?.order?.entity;
-        const effectiveOrderId = payment?.order_id || order?.id;
-        const effectivePaymentId = payment?.id;
-
-        // Persist verified payment to Neon durably via atomic verification
-        if (effectiveOrderId && effectivePaymentId) {
-          const sigHash = signature
-            ? crypto.createHash('sha256').update(signature).digest('hex')
-            : crypto.createHash('sha256').update(`webhook:${effectiveOrderId}:${effectivePaymentId}`).digest('hex');
-
-          if (isSharedPoolConfigured()) {
-            await getPaymentRepository().executeAtomicPaymentVerification({
-              providerOrderId: effectiveOrderId,
-              providerPaymentId: effectivePaymentId,
-              providerSignatureHash: sigHash,
-              amountMinor: payment?.amount || order?.amount_paid || 0,
-              currency: payment?.currency || 'INR',
-              paymentMethod: payment?.method || 'upi'
-            });
-          } else {
-            await recordVerifiedPaymentToNeon({
-              providerOrderId: effectiveOrderId,
-              providerPaymentId: effectivePaymentId,
-              providerSignatureHash: sigHash,
-              amountMinor: payment?.amount || order?.amount_paid || 0,
-              currency: payment?.currency || 'INR'
-            });
-          }
-
-          // Immediately activate any staged print job on webhook payment confirmation
-          await activateStagedPrintAgentJob({
-            orderId: effectiveOrderId,
-            paymentId: effectivePaymentId,
-            shopId: payment?.notes?.shopId || order?.notes?.shopId
-          }).catch((err) => {
-            logger.warn('Webhook staged print job activation notice', { effectiveOrderId, error: deepRedact(err) });
-          });
-        }
-        break;
-      }
-
-      // 2. SaaS Subscription Billing & Lifecycle Events
       case 'subscription.authenticated':
       case 'subscription.activated':
       case 'subscription.charged': {
-        const subscription = payload?.subscription?.entity;
-        const payment = payload?.payment?.entity;
         const subNotes = subscription?.notes || payment?.notes || {};
         const shopId = subNotes.shopId;
         const planId = subNotes.planId;
         const billingPeriod = (subNotes.billingPeriod || 'MONTHLY').toUpperCase();
         const periodInterval = billingPeriod === 'YEARLY' ? '365 days' : '30 days';
 
-        if (shopId && planId && isSharedPoolConfigured()) {
+        if (shopId && planId) {
           const pool = requireSharedPool();
           await pool.query(
             `INSERT INTO public.subscriptions
@@ -5680,9 +6858,8 @@ app.post('/api/payment/webhook', createRateLimiter(180, 60_000, { bucketKey: 'pa
 
       case 'subscription.halted':
       case 'subscription.cancelled': {
-        const subscription = payload?.subscription?.entity;
         const shopId = subscription?.notes?.shopId;
-        if (shopId && isSharedPoolConfigured()) {
+        if (shopId) {
           const pool = requireSharedPool();
           await pool.query(
             `UPDATE public.subscriptions
@@ -5695,8 +6872,7 @@ app.post('/api/payment/webhook', createRateLimiter(180, 60_000, { bucketKey: 'pa
       }
 
       case 'payment.failed': {
-        const payment = payload?.payment?.entity;
-        if (payment && payment.id && payment.order_id && isSharedPoolConfigured()) {
+        if (payment && payment.id && payment.order_id) {
           await getPaymentRepository().handlePaymentFailure(
             payment.order_id,
             payment.error_description || 'Payment failed'
@@ -5706,22 +6882,18 @@ app.post('/api/payment/webhook', createRateLimiter(180, 60_000, { bucketKey: 'pa
       }
 
       default:
-        // Acknowledge other events gracefully
         break;
     }
 
-    // Mark event processed in Neon
-    if (eventId && isSharedPoolConfigured()) {
-      await getBusinessRepository().markWebhookEventProcessed(eventId).catch(() => {});
-    }
+    await getBusinessRepository().markWebhookEventProcessed(effectiveEventId).catch(() => {});
 
-    return res.status(200).json({ status: 'ok', received: true });
+    return res.status(200).json({ status: 'ok', received: true, durable: true });
   } catch (error: any) {
-    logger.error('Webhook processing error', {
+    logger.error('Webhook processing error (returning 500 so provider retries)', {
       requestId: (req as any).requestId,
       error: deepRedact(error)
     });
-    return res.status(500).json({ error: 'Webhook processing error' });
+    return res.status(500).json({ success: false, error: 'Webhook processing error' });
   }
 });
 
@@ -5995,14 +7167,83 @@ app.put('/api/admin/support/settings', createRateLimiter(20, 60_000, { bucketKey
 // ============================================================================
 // 3.7. AUTHENTICATION, JWT, MFA & PASSWORD RESET BACKEND APIS
 // ============================================================================
+// Local-only fallback when DATABASE_URL is absent in dev/tests; production always uses PostgreSQL user_mfa_credentials
 const userMfaStore = new Map<string, { secretBase32: string; hashedRecoveryCodes: string[]; isEnabled: boolean }>();
 
-// MFA Enrollment (Requires Authenticated Session)
-app.post('/api/auth/mfa/enroll', createRateLimiter(10, 5 * 60_000, { bucketKey: 'auth-mfa-enroll' }), (req: Request, res: Response) => {
+async function issueMfaVerifiedSession(req: Request, res: Response, user: ServerSession) {
+  const ttlMs = user.role === 'ADMIN' ? 8 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+  const ttlSec = Math.floor(ttlMs / 1000);
+
+  // Revoke prior temporary MFA step-up/enroll session before issuing full session
+  const priorCookie = req.cookies?.printflow_session;
+  if (priorCookie) {
+    const prev = validateSecureSession(priorCookie);
+    destroySecureSession(priorCookie);
+    if (prev.valid && prev.session && isNeonDatabaseConfigured()) {
+      await revokeDurableUserSession(prev.session.sessionId);
+    }
+  }
+
+  const { signedCookie, session, cookieOptions } = createSecureSession({
+    id: user.userId,
+    email: user.email,
+    role: user.role,
+    shopId: user.shopId,
+    fullName: user.fullName,
+    isMfaVerified: true,
+    authScope: 'FULL'
+  }, ttlMs);
+
+  if (isNeonDatabaseConfigured()) {
+    await persistDurableUserSession({
+      sessionId: session.sessionId,
+      userId: session.userId,
+      email: session.email,
+      role: session.role,
+      shopId: session.shopId,
+      fullName: session.fullName,
+      isMfaVerified: true,
+      authScope: 'FULL',
+      createdAt: session.createdAt,
+      expiresAt: session.expiresAt
+    });
+  }
+
+  const accessToken = createJwtAccessToken({
+    userId: session.userId,
+    email: session.email,
+    role: session.role,
+    shopId: session.shopId,
+    fullName: session.fullName,
+    isMfaVerified: true,
+    authScope: 'FULL',
+    secret: JWT_SECRET,
+    expiresInSec: ttlSec
+  });
+
+  res.cookie('printflow_session', signedCookie, cookieOptions);
+  return { accessToken, session };
+}
+
+// MFA Enrollment (Requires Authenticated Session; blocks re-enrollment if already enabled unless MFA-verified)
+app.post('/api/auth/mfa/enroll', createRateLimiter(10, 5 * 60_000, { bucketKey: 'auth-mfa-enroll', persistent: true }), async (req: Request, res: Response) => {
   const user = (req as any).authenticatedUser as ServerSession | undefined;
   if (!user) {
     return res.status(401).json({ success: false, error: 'Authentication required for MFA enrollment.' });
   }
+
+  const existing = isNeonDatabaseConfigured()
+    ? await getDurableUserMfaCredential(user.userId)
+    : (userMfaStore.get(user.userId) || null);
+
+  if (existing?.isEnabled && !user.isMfaVerified) {
+    return res.status(403).json({
+      success: false,
+      code: 'MFA_ALREADY_ENROLLED',
+      error: 'MFA is already enabled on this account. Complete MFA verification before re-enrolling.'
+    });
+  }
+
   const enrollment = generateMfaEnrollment(user.email);
   return res.json({
     success: true,
@@ -6011,12 +7252,25 @@ app.post('/api/auth/mfa/enroll', createRateLimiter(10, 5 * 60_000, { bucketKey: 
   });
 });
 
-// MFA Verification & Activation (Requires Authenticated Session)
-app.post('/api/auth/mfa/verify', createRateLimiter(8, 5 * 60_000, { bucketKey: 'auth-mfa-verify' }), (req: Request, res: Response) => {
+// MFA Verification & Activation (Persists durably in PostgreSQL and upgrades session to FULL MFA-verified)
+app.post('/api/auth/mfa/verify', createRateLimiter(8, 5 * 60_000, { bucketKey: 'auth-mfa-verify', persistent: true }), async (req: Request, res: Response) => {
   const user = (req as any).authenticatedUser as ServerSession | undefined;
   if (!user) {
     return res.status(401).json({ success: false, error: 'Authentication required to activate MFA.' });
   }
+
+  const existing = isNeonDatabaseConfigured()
+    ? await getDurableUserMfaCredential(user.userId)
+    : (userMfaStore.get(user.userId) || null);
+
+  if (existing?.isEnabled && !user.isMfaVerified) {
+    return res.status(403).json({
+      success: false,
+      code: 'MFA_ALREADY_ENROLLED',
+      error: 'MFA is already enabled on this account. Complete MFA verification first.'
+    });
+  }
+
   const { secretBase32, token } = req.body || {};
   if (!secretBase32 || !token) {
     return res.status(400).json({ success: false, error: 'Missing secret or verification code' });
@@ -6028,27 +7282,51 @@ app.post('/api/auth/mfa/verify', createRateLimiter(8, 5 * 60_000, { bucketKey: '
   }
 
   const { plainCodes, hashedCodes } = generateRecoveryCodes(8);
-  userMfaStore.set(user.userId, {
-    secretBase32,
-    hashedRecoveryCodes: hashedCodes,
-    isEnabled: true
-  });
+  if (isNeonDatabaseConfigured()) {
+    await saveDurableUserMfaCredential({
+      userId: user.userId,
+      secretBase32,
+      hashedRecoveryCodes: hashedCodes,
+      isEnabled: true
+    });
+  } else {
+    userMfaStore.set(user.userId, {
+      secretBase32,
+      hashedRecoveryCodes: hashedCodes,
+      isEnabled: true
+    });
+  }
+
+  const { accessToken, session } = await issueMfaVerifiedSession(req, res, user);
 
   return res.json({
     success: true,
     message: 'MFA enabled successfully',
-    recoveryCodes: plainCodes
+    recoveryCodes: plainCodes,
+    accessToken,
+    isMfaVerified: true,
+    user: {
+      id: session.userId,
+      email: session.email,
+      role: session.role,
+      shopId: session.shopId,
+      fullName: session.fullName,
+      isMfaVerified: true,
+      authScope: 'FULL'
+    }
   });
 });
 
 // MFA Authenticate (2nd factor verification bound strictly to authenticated user's real role)
-app.post('/api/auth/mfa/authenticate', createRateLimiter(8, 5 * 60_000, { bucketKey: 'auth-mfa-authenticate' }), (req: Request, res: Response) => {
+app.post('/api/auth/mfa/authenticate', createRateLimiter(8, 5 * 60_000, { bucketKey: 'auth-mfa-authenticate', persistent: true }), async (req: Request, res: Response) => {
   const user = (req as any).authenticatedUser as ServerSession | undefined;
   if (!user) {
     return res.status(401).json({ success: false, error: 'Primary authentication required before MFA step-up.' });
   }
   const { code } = req.body || {};
-  const mfaData = userMfaStore.get(user.userId);
+  const mfaData = isNeonDatabaseConfigured()
+    ? await getDurableUserMfaCredential(user.userId)
+    : (userMfaStore.get(user.userId) || null);
 
   if (!mfaData || !mfaData.isEnabled) {
     return res.status(400).json({ success: false, error: 'MFA is not enabled for this user' });
@@ -6057,36 +7335,46 @@ app.post('/api/auth/mfa/authenticate', createRateLimiter(8, 5 * 60_000, { bucket
   // 1. Try TOTP code
   const totpCheck = verifyTotpCode(mfaData.secretBase32, code);
   if (totpCheck.valid) {
-    const accessToken = createJwtAccessToken({
-      userId: user.userId,
-      email: user.email,
-      role: user.role,
-      shopId: user.shopId,
-      fullName: user.fullName,
+    const { accessToken, session } = await issueMfaVerifiedSession(req, res, user);
+    return res.json({
+      success: true,
+      accessToken,
       isMfaVerified: true,
-      secret: JWT_SECRET
+      user: {
+        id: session.userId,
+        email: session.email,
+        role: session.role,
+        shopId: session.shopId,
+        fullName: session.fullName,
+        isMfaVerified: true,
+        authScope: 'FULL'
+      }
     });
-    return res.json({ success: true, accessToken, isMfaVerified: true });
   }
 
   // 2. Try Recovery code
   const recCheck = consumeRecoveryCode(code, mfaData.hashedRecoveryCodes);
   if (recCheck.valid) {
-    mfaData.hashedRecoveryCodes = recCheck.remainingHashedCodes;
-    const accessToken = createJwtAccessToken({
-      userId: user.userId,
-      email: user.email,
-      role: user.role,
-      shopId: user.shopId,
-      fullName: user.fullName,
-      isMfaVerified: true,
-      secret: JWT_SECRET
-    });
+    if (isNeonDatabaseConfigured()) {
+      await updateDurableUserMfaRecoveryCodes(user.userId, recCheck.remainingHashedCodes);
+    } else {
+      mfaData.hashedRecoveryCodes = recCheck.remainingHashedCodes;
+    }
+    const { accessToken, session } = await issueMfaVerifiedSession(req, res, user);
     return res.json({
       success: true,
       accessToken,
       isMfaVerified: true,
-      remainingRecoveryCodes: mfaData.hashedRecoveryCodes.length
+      remainingRecoveryCodes: recCheck.remainingHashedCodes.length,
+      user: {
+        id: session.userId,
+        email: session.email,
+        role: session.role,
+        shopId: session.shopId,
+        fullName: session.fullName,
+        isMfaVerified: true,
+        authScope: 'FULL'
+      }
     });
   }
 
@@ -6094,7 +7382,7 @@ app.post('/api/auth/mfa/authenticate', createRateLimiter(8, 5 * 60_000, { bucket
 });
 
 // Password Reset Request (Anti-Enumeration)
-app.post('/api/auth/password-reset/request', createRateLimiter(5, 15 * 60_000, { bucketKey: 'auth-pw-reset-request', identifierExtractor: (req) => req.body?.email }), (req: Request, res: Response) => {
+app.post('/api/auth/password-reset/request', createRateLimiter(5, 15 * 60_000, { bucketKey: 'auth-pw-reset-request', persistent: true, identifierExtractor: (req) => req.body?.email }), (req: Request, res: Response) => {
   const { email } = req.body || {};
   if (email && typeof email === 'string') {
     const cleanEmail = email.trim().toLowerCase();
@@ -6113,7 +7401,7 @@ app.post('/api/auth/password-reset/request', createRateLimiter(5, 15 * 60_000, {
 });
 
 // Password Reset Confirmation (Enforces complexity & excludes ADMIN)
-app.post('/api/auth/password-reset/confirm', createRateLimiter(5, 15 * 60_000, { bucketKey: 'auth-pw-reset-confirm', identifierExtractor: (req) => req.body?.email }), async (req: Request, res: Response) => {
+app.post('/api/auth/password-reset/confirm', createRateLimiter(5, 15 * 60_000, { bucketKey: 'auth-pw-reset-confirm', persistent: true, identifierExtractor: (req) => req.body?.email }), async (req: Request, res: Response) => {
   const { token, newPassword } = req.body || {};
   if (!token || typeof newPassword !== 'string' || newPassword.length < 12) {
     return res.status(400).json({ success: false, error: 'Valid token and minimum 12 character password required.' });
@@ -6147,6 +7435,7 @@ app.post('/api/auth/password-reset/confirm', createRateLimiter(5, 15 * 60_000, {
       );
       if (updRes.rowCount && updRes.rows[0]?.id) {
         destroyAllSessionsForUser(updRes.rows[0].id);
+        await revokeAllDurableSessionsForUser(updRes.rows[0].id);
       }
     } catch (err) {
       logger.error('Failed to update reset password in Supabase DB:', { email: targetEmail, error: deepRedact(err) });
@@ -6212,8 +7501,89 @@ interface BackendPrintJob {
   pagesPrinted?: number;
 }
 
-// Bounded ephemeral buffer store used ONLY when Supabase Storage service-role key is not configured (e.g., offline sandbox dev)
-const stagedBufferFallbackMap = new Map<string, { buffer: Buffer; mime: string; filename: string; expiresAt: number }>();
+// ============================================================================
+// P1-12: ZERO IN-MEMORY UPLOAD FALLBACK (FAIL-CLOSED 503 IN PRODUCTION,
+// BOUNDED TEMP-DISK SPILL ONLY IN NON-PRODUCTION WITH AUTOMATIC CLEANUP)
+// ============================================================================
+const DEV_STAGED_TEMP_DIR = path.join(os.tmpdir(), 'easytoprint-staged-dev');
+const DEV_STAGED_TEMP_TTL_MS = 60 * 60 * 1000; // 1 hour max in non-prod dev
+const DEV_STAGED_TEMP_MAX_TOTAL_BYTES = 50 * 1024 * 1024; // 50 MB total dev temp disk ceiling
+
+function cleanupAbandonedTempFiles(forceRemoveAll = false): number {
+  let removed = 0;
+  try {
+    if (!fs.existsSync(DEV_STAGED_TEMP_DIR)) return 0;
+    const now = Date.now();
+    const entries = fs.readdirSync(DEV_STAGED_TEMP_DIR);
+    for (const entry of entries) {
+      const fullPath = path.join(DEV_STAGED_TEMP_DIR, entry);
+      try {
+        const stat = fs.statSync(fullPath);
+        if (forceRemoveAll || now - stat.mtimeMs > DEV_STAGED_TEMP_TTL_MS) {
+          fs.unlinkSync(fullPath);
+          removed++;
+        }
+      } catch {}
+    }
+  } catch {}
+  return removed;
+}
+
+function writeDevStagedTempFile(fileId: string, buffer: Buffer, meta: { mime: string; filename: string }): void {
+  if (IS_PRODUCTION) {
+    throw new Error('Local temporary storage fallback is forbidden in production.');
+  }
+  const safeId = fileId.replace(/[^a-zA-Z0-9_-]/g, '');
+  fs.mkdirSync(DEV_STAGED_TEMP_DIR, { recursive: true });
+  cleanupAbandonedTempFiles(false);
+
+  // Enforce strict 50MB total temp directory ceiling in non-production dev
+  let totalSize = 0;
+  const files: Array<{ p: string; mtime: number; size: number }> = [];
+  for (const name of fs.readdirSync(DEV_STAGED_TEMP_DIR)) {
+    const p = path.join(DEV_STAGED_TEMP_DIR, name);
+    try {
+      const st = fs.statSync(p);
+      totalSize += st.size;
+      files.push({ p, mtime: st.mtimeMs, size: st.size });
+    } catch {}
+  }
+  files.sort((a, b) => a.mtime - b.mtime);
+  while (totalSize + buffer.length > DEV_STAGED_TEMP_MAX_TOTAL_BYTES && files.length > 0) {
+    const oldest = files.shift()!;
+    try {
+      fs.unlinkSync(oldest.p);
+      totalSize -= oldest.size;
+    } catch {}
+  }
+
+  fs.writeFileSync(path.join(DEV_STAGED_TEMP_DIR, `${safeId}.bin`), buffer);
+  fs.writeFileSync(path.join(DEV_STAGED_TEMP_DIR, `${safeId}.meta.json`), JSON.stringify(meta), 'utf8');
+}
+
+function readDevStagedTempFile(fileId: string): { buffer: Buffer; mime: string; filename: string } | null {
+  if (IS_PRODUCTION) return null;
+  const safeId = fileId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const binPath = path.join(DEV_STAGED_TEMP_DIR, `${safeId}.bin`);
+  const metaPath = path.join(DEV_STAGED_TEMP_DIR, `${safeId}.meta.json`);
+  try {
+    if (!fs.existsSync(binPath) || !fs.existsSync(metaPath)) return null;
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    const buffer = fs.readFileSync(binPath);
+    return {
+      buffer,
+      mime: String(meta.mime || 'application/pdf'),
+      filename: String(meta.filename || 'document.pdf')
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Periodically purge abandoned dev temp files every 15 minutes
+setInterval(() => {
+  cleanupAbandonedTempFiles(false);
+}, 15 * 60_000).unref();
 
 async function processAndStoreStagedFile(params: {
   buffer: Buffer;
@@ -6224,6 +7594,61 @@ async function processAndStoreStagedFile(params: {
 }) {
   const { buffer, fileName, declaredMime, shopId, checkoutSessionId } = params;
   const canonicalShopId = await resolvePrintFlowShopId(shopId);
+
+  // P0-07: Validate target shop exists and enforce per-session staging bounds against unauthenticated storage abuse
+  if (isNeonDatabaseConfigured() && isSharedPoolConfigured()) {
+    const pool = requirePostgresPool();
+    const shopExistsRes = await pool.query(
+      `SELECT 1 FROM public.shops WHERE id::text = $1 OR slug = $2 LIMIT 1`,
+      [canonicalShopId, shopId]
+    );
+    if (!shopExistsRes.rowCount) {
+      return {
+        ok: false as const,
+        status: 404,
+        payload: {
+          success: false,
+          code: 'SHOP_NOT_FOUND',
+          error: 'Target print shop does not exist.'
+        }
+      };
+    }
+
+    const sessionUsageRes = await pool.query(
+      `SELECT COUNT(*)::int AS file_count, COALESCE(SUM(size_bytes), 0)::bigint AS total_bytes
+       FROM public.staged_checkout_files
+       WHERE checkout_session_id = $1 AND shop_id = $2 AND expires_at > NOW()`,
+      [checkoutSessionId, canonicalShopId]
+    ).catch(() => ({ rows: [{ file_count: 0, total_bytes: 0 }] }));
+
+    const currentCount = Number(sessionUsageRes.rows[0]?.file_count || 0);
+    const currentBytes = Number(sessionUsageRes.rows[0]?.total_bytes || 0);
+    const MAX_STAGED_FILES_PER_SESSION = 15;
+    const MAX_STAGED_BYTES_PER_SESSION = 100 * 1024 * 1024; // 100 MB per checkout session
+
+    if (currentCount >= MAX_STAGED_FILES_PER_SESSION) {
+      return {
+        ok: false as const,
+        status: 429,
+        payload: {
+          success: false,
+          code: 'SESSION_FILE_LIMIT_EXCEEDED',
+          error: `Maximum ${MAX_STAGED_FILES_PER_SESSION} files allowed per print order session.`
+        }
+      };
+    }
+    if (currentBytes + buffer.length > MAX_STAGED_BYTES_PER_SESSION) {
+      return {
+        ok: false as const,
+        status: 413,
+        payload: {
+          success: false,
+          code: 'SESSION_SIZE_LIMIT_EXCEEDED',
+          error: 'Maximum 100 MB total upload size per print order session exceeded.'
+        }
+      };
+    }
+  }
 
   const validation = validateUploadFile({
     buffer,
@@ -6236,7 +7661,7 @@ async function processAndStoreStagedFile(params: {
   if (!validation.isValid || !validation.detectedMime || !validation.sanitizedFilename) {
     return {
       ok: false as const,
-      status: 400,
+      status: validation.code === 'FILE_TOO_LARGE' ? 413 : 400,
       payload: {
         success: false,
         code: validation.code || 'INVALID_FILE',
@@ -6250,18 +7675,34 @@ async function processAndStoreStagedFile(params: {
     };
   }
 
-  const inspection = inspectDocument(buffer, validation.sanitizedFilename);
+  const inspection = await inspectDocumentAsync(buffer, validation.sanitizedFilename);
   if (!inspection.isValid || !inspection.pageCount) {
     return {
       ok: false as const,
       status: 400,
       payload: {
         success: false,
-        code: inspection.isEncrypted ? 'CORRUPT_DOCUMENT' : 'INVALID_CONTENT',
+        code: inspection.code || (inspection.isEncrypted ? 'CORRUPT_DOCUMENT' : 'INVALID_CONTENT'),
         title: inspection.isEncrypted ? 'Encrypted PDF Not Supported' : 'Invalid or Corrupt Document',
         message: inspection.error || 'Document failed structural inspection.',
         error: inspection.error || 'Document failed structural inspection.',
         filename: fileName
+      }
+    };
+  }
+
+  const storageProvider = getStorageProvider();
+  // P1-12: Never buffer uploads in Node.js heap memory when cloud storage is unavailable in production
+  if (!storageProvider.isConfigured() && IS_PRODUCTION) {
+    return {
+      ok: false as const,
+      status: 503,
+      retryAfterSeconds: 30,
+      payload: {
+        success: false,
+        code: 'STORAGE_UNAVAILABLE',
+        retryable: true,
+        error: 'Document storage service is temporarily unavailable. Please retry shortly.'
       }
     };
   }
@@ -6284,7 +7725,6 @@ async function processAndStoreStagedFile(params: {
   const fileId = `stf_${crypto.randomBytes(10).toString('hex')}`;
   const ext = path.extname(validation.sanitizedFilename) || '.pdf';
   const sha256 = inspection.sha256 || crypto.createHash('sha256').update(buffer).digest('hex');
-  const storageProvider = getStorageProvider();
 
   let objectPath = buildObjectPath(canonicalShopId, checkoutSessionId, fileId, ext);
   let storageBucket = 'print-documents';
@@ -6292,33 +7732,47 @@ async function processAndStoreStagedFile(params: {
 
   try {
     if (storageProvider.isConfigured()) {
-      const uploadRes = await storageProvider.upload({
-        shopId: canonicalShopId,
-        jobId: checkoutSessionId,
-        fileId,
-        extension: ext,
-        buffer,
-        contentType: validation.detectedMime
-      });
-      objectPath = uploadRes.objectPath;
-      storageBucket = uploadRes.bucket;
-      storageVerified = await storageProvider.verifyObjectExists(objectPath);
-      if (!storageVerified) {
-        throw new Error(`Uploaded object could not be verified at ${objectPath}`);
+      try {
+        const uploadRes = await storageProvider.upload({
+          shopId: canonicalShopId,
+          jobId: checkoutSessionId,
+          fileId,
+          extension: ext,
+          buffer,
+          contentType: validation.detectedMime
+        });
+        objectPath = uploadRes.objectPath;
+        storageBucket = uploadRes.bucket;
+        storageVerified = await storageProvider.verifyObjectExists(objectPath);
+        if (!storageVerified) {
+          throw new Error(`Uploaded object could not be verified at ${objectPath}`);
+        }
+      } catch (storageErr: any) {
+        await releaseStorageReservation(canonicalShopId, buffer.length).catch(() => {});
+        logger.error('Cloud document storage upload failed (fail-closed 503)', {
+          shopId: canonicalShopId,
+          fileId,
+          error: deepRedact(storageErr)
+        });
+        return {
+          ok: false as const,
+          status: 503,
+          retryAfterSeconds: 30,
+          payload: {
+            success: false,
+            code: 'STORAGE_UNAVAILABLE',
+            retryable: true,
+            error: 'Document storage is temporarily unavailable. Please retry your upload in a few moments.'
+          }
+        };
       }
     } else {
-      // Offline/sandbox dev fallback when Supabase credentials are not injected
-      storageBucket = 'fallback-buffer';
-      stagedBufferFallbackMap.set(fileId, {
-        buffer,
+      // Non-production dev/sandbox only: bounded temporary disk file (never unbounded Node.js RAM Map)
+      storageBucket = 'dev-temp-disk';
+      writeDevStagedTempFile(fileId, buffer, {
         mime: validation.detectedMime,
-        filename: validation.sanitizedFilename,
-        expiresAt: Date.now() + 24 * 60 * 60 * 1000
+        filename: validation.sanitizedFilename
       });
-      if (stagedBufferFallbackMap.size > 100) {
-        const firstKey = stagedBufferFallbackMap.keys().next().value;
-        if (firstKey) stagedBufferFallbackMap.delete(firstKey);
-      }
     }
 
     const record = await upsertStagedCheckoutFile({
@@ -6350,6 +7804,9 @@ async function processAndStoreStagedFile(params: {
         sizeBytes: record.sizeBytes,
         sha256: record.sha256,
         verifiedPageCount: record.verifiedPageCount,
+        pageCountSource: inspection.pageCountSource || 'pdf-lib',
+        malwareScanned: false,
+        scanStatus: 'STRUCTURAL_VALIDATION_ONLY',
         objectPath: record.objectPath,
         storageBucket: record.storageBucket,
         storageVerified: record.storageVerified,
@@ -6365,8 +7822,8 @@ async function processAndStoreStagedFile(params: {
 // Fast binary file pre-upload for customer checkout staging (eliminates 33% base64 overhead on Pay Now click)
 app.post(
   '/api/customer/staged-files/binary',
-  createRateLimiter(60, 60_000, { bucketKey: 'customer-staged-files-upload' }),
-  express.raw({ type: 'application/octet-stream', limit: '55mb' }),
+  enforceUploadContentLengthLimit('binary'),
+  createRateLimiter(60, 60_000, { bucketKey: 'customer-staged-files-upload', persistent: true }),
   async (req: Request, res: Response) => {
     try {
       if (!isNeonDatabaseConfigured() || !isSharedPoolConfigured()) {
@@ -6380,13 +7837,33 @@ app.post(
         decodedFileName = decodeURIComponent(rawFileName);
       } catch {}
       const declaredMime = String(req.headers['x-file-type'] || req.query.fileType || '') || undefined;
-      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
 
-      if (!shopId || !checkoutSessionId || checkoutSessionId.length > 128 || buffer.length === 0) {
+      if (!shopId || !checkoutSessionId || checkoutSessionId.length > 128) {
         return res.status(400).json({
           success: false,
           code: 'INVALID_UPLOAD_REQUEST',
-          error: 'Valid shopId, checkoutSessionId, and non-empty binary file payload are required.'
+          error: 'Valid shopId and checkoutSessionId are required.'
+        });
+      }
+
+      const maxBytes = getEffectiveUploadMaxBytes();
+      let buffer: Buffer;
+      try {
+        buffer = await readBoundedBinaryStream(req, maxBytes);
+      } catch (streamErr: any) {
+        const status = streamErr?.statusCode === 413 ? 413 : 400;
+        return res.status(status).json({
+          success: false,
+          code: streamErr?.code || 'FILE_TOO_LARGE',
+          error: streamErr?.message || 'Upload payload exceeded maximum size limit.'
+        });
+      }
+
+      if (buffer.length === 0) {
+        return res.status(400).json({
+          success: false,
+          code: 'INVALID_UPLOAD_REQUEST',
+          error: 'Non-empty binary file payload is required.'
         });
       }
 
@@ -6397,6 +7874,9 @@ app.post(
         shopId,
         checkoutSessionId
       });
+      if ('retryAfterSeconds' in result && result.retryAfterSeconds) {
+        res.setHeader('Retry-After', String(result.retryAfterSeconds));
+      }
       return res.status(result.status).json(result.payload);
     } catch (err: any) {
       logger.error('Failed binary staged file upload', { error: deepRedact(err) });
@@ -6412,7 +7892,8 @@ app.post(
 // JSON fallback endpoint for pre-uploading a staged checkout file
 app.post(
   '/api/customer/staged-files',
-  createRateLimiter(60, 60_000, { bucketKey: 'customer-staged-files-upload' }),
+  enforceUploadContentLengthLimit('json'),
+  createRateLimiter(60, 60_000, { bucketKey: 'customer-staged-files-upload', persistent: true }),
   async (req: Request, res: Response) => {
     try {
       if (!isNeonDatabaseConfigured() || !isSharedPoolConfigured()) {
@@ -6435,6 +7916,15 @@ app.post(
         });
       }
       const cleanBase64 = fileBase64.replace(/^data:[^;]+;base64,/, '');
+      const estimatedBytes = Math.ceil((cleanBase64.length * 3) / 4);
+      const maxUploadBytes = getEffectiveUploadMaxBytes();
+      if (estimatedBytes > maxUploadBytes) {
+        return res.status(413).json({
+          success: false,
+          code: 'FILE_TOO_LARGE',
+          error: `Uploaded file exceeds the ${Math.round(maxUploadBytes / (1024 * 1024))} MB platform upload limit.`
+        });
+      }
       const buffer = Buffer.from(cleanBase64, 'base64');
       const result = await processAndStoreStagedFile({
         buffer,
@@ -6443,6 +7933,9 @@ app.post(
         shopId: shopId.trim(),
         checkoutSessionId: checkoutSessionId.trim()
       });
+      if ('retryAfterSeconds' in result && result.retryAfterSeconds) {
+        res.setHeader('Retry-After', String(result.retryAfterSeconds));
+      }
       return res.status(result.status).json(result.payload);
     } catch (err: any) {
       logger.error('Failed JSON staged file upload', { error: deepRedact(err) });
@@ -6459,7 +7952,11 @@ app.post(
 // PRE-PAYMENT PRINT JOB STAGING (STORES FILES & QUOTES BEFORE RAZORPAY ORDER)
 // Supports both lightweight stagedFileId references and legacy inline fileBase64.
 // ============================================================================
-app.post('/api/customer/stage-order', createRateLimiter(30, 60_000, { bucketKey: 'customer-stage-order' }), async (req: Request, res: Response) => {
+app.post(
+  '/api/customer/stage-order',
+  enforceUploadContentLengthLimit('json'),
+  createRateLimiter(30, 60_000, { bucketKey: 'customer-stage-order', persistent: true }),
+  async (req: Request, res: Response) => {
   try {
   if (!isNeonDatabaseConfigured() || !isSharedPoolConfigured()) {
     return res.status(503).json({ success: false, error: 'Authoritative database is required and currently unavailable.' });
@@ -6632,7 +8129,7 @@ app.post('/api/customer/stage-order', createRateLimiter(30, 60_000, { bucketKey:
         return res.status(413).json({ success: false, error: 'The combined print files exceed the 50 MB limit.' });
       }
 
-      const fallbackEntry = stagedBufferFallbackMap.get(stagedRec.id);
+      const fallbackEntry = !IS_PRODUCTION ? readDevStagedTempFile(stagedRec.id) : null;
       const downloadUrl = `/api/agent/jobs/${encodeURIComponent(id)}/file?fileId=${encodeURIComponent(stagedRec.id)}`;
       preparedFiles.push({
         id: stagedRec.id,
@@ -6706,11 +8203,11 @@ app.post('/api/customer/stage-order', createRateLimiter(30, 60_000, { bucketKey:
       });
     }
 
-    const inspection = inspectDocument(buffer, validation.sanitizedFilename);
+    const inspection = await inspectDocumentAsync(buffer, validation.sanitizedFilename);
     if (!inspection.isValid || !inspection.pageCount) {
       return res.status(400).json({
         success: false,
-        code: 'INVALID_CONTENT',
+        code: inspection.code || 'INVALID_CONTENT',
         error: inspection.error || 'A print file failed structural document inspection.',
         filename: input.fileName
       });
@@ -7133,6 +8630,11 @@ app.post('/api/customer/print-jobs', createRateLimiter(30, 60_000, { bucketKey: 
   try {
     const activated = await activateStagedPrintAgentJob({ orderId, paymentId, shopId });
     if (activated.job) {
+      emitShopQueueEvent(activated.job.shopId, {
+        type: 'JOB_QUEUED',
+        jobId: activated.job.id,
+        status: activated.job.printStatus
+      });
       const availability = await getShopAgentAvailability(shopId).catch(() => ({
         isAvailable: true,
         agentOnline: true,
@@ -7317,6 +8819,16 @@ app.post('/api/customer/print-jobs', createRateLimiter(30, 60_000, { bucketKey: 
       });
     }
 
+    const inspection = await inspectDocumentAsync(buffer, validation.sanitizedFilename);
+    if (!inspection.isValid || !inspection.pageCount) {
+      return res.status(400).json({
+        success: false,
+        code: inspection.code || 'INVALID_CONTENT',
+        error: inspection.error || 'A print file failed server-side PDF/document validation.',
+        filename: input.fileName
+      });
+    }
+
     const fileId = `file_${crypto.randomBytes(8).toString('hex')}`;
     const ext = path.extname(validation.sanitizedFilename) || '.pdf';
     const downloadUrl = `/api/agent/jobs/${encodeURIComponent(id)}/file?fileId=${encodeURIComponent(fileId)}`;
@@ -7343,7 +8855,7 @@ app.post('/api/customer/print-jobs', createRateLimiter(30, 60_000, { bucketKey: 
       fileUrl: downloadUrl,
       downloadUrl,
       objectPath: buildObjectPath(canonicalShopId, id, fileId, ext),
-      pageCount: input.pageCount,
+      pageCount: inspection.pageCount,
       copies: input.copies,
       colorMode: input.colorMode,
       paperSize: input.paperSize,
@@ -7567,6 +9079,41 @@ app.get('/api/customer/print-jobs/:id/status', createRateLimiter(60, 60_000, { b
     logger.error('Customer print status lookup failed', { jobId: req.params.id, error: deepRedact(error) });
     return res.status(503).json({ success: false, error: 'Print status is temporarily unavailable.' });
   }
+});
+
+// P1-13: Signed Windows Print Agent release metadata endpoint
+app.get('/api/agent/releases/latest', createRateLimiter(60, 60_000, { bucketKey: 'agent-releases-latest' }), (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  const version = (process.env.AGENT_LATEST_VERSION || '').trim();
+  const downloadUrl = (process.env.AGENT_DOWNLOAD_URL || '').trim();
+  const sha512 = (process.env.AGENT_RELEASE_SHA512 || '').trim();
+  const signature = (process.env.AGENT_RELEASE_SIGNATURE || '').trim();
+  const releaseDate = (process.env.AGENT_RELEASE_DATE || '').trim() || new Date().toISOString();
+  const releaseNotesRaw = (process.env.AGENT_RELEASE_NOTES || '').trim();
+
+  if (version && downloadUrl && sha512) {
+    return res.status(200).json({
+      success: true,
+      release: {
+        version,
+        releaseDate,
+        downloadUrl,
+        sha512,
+        channel: 'stable',
+        ...(signature ? { signature } : {}),
+        authenticodeRequired: process.env.AGENT_RELEASE_AUTHENTICODE_REQUIRED === 'true',
+        releaseNotes: releaseNotesRaw
+          ? releaseNotesRaw.split('|').map((s) => s.trim()).filter(Boolean)
+          : []
+      }
+    });
+  }
+
+  return res.status(200).json({
+    success: true,
+    latestVersion: '1.4.2',
+    release: null
+  });
 });
 
 // Agent Pairing / Setup Endpoint
@@ -8168,17 +9715,106 @@ app.get('/api/agent/entitlements', createRateLimiter(60, 60_000, { bucketKey: 'a
 });
 
 /**
+ * P0-02: Centralized authorization & tenant boundary resolver for all subscription/entitlement APIs.
+ * - Unauthenticated requests -> 401 AUTH_REQUIRED
+ * - SHOP_OWNER -> strictly scoped to authenticated owner's canonical shopId (cross-shop -> 403 CROSS_TENANT_FORBIDDEN)
+ * - ADMIN -> allowed ONLY on read endpoints (allowAdmin: true) with explicit shopId and full MFA in production;
+ *            forbidden on shop-owner billing mutation endpoints (403 SUPER_ADMIN_SHOP_ACCESS_FORBIDDEN)
+ * - Any other role -> 403 FORBIDDEN_ROLE
+ */
+async function resolveAuthorizedSubscriptionShopId(
+  req: Request,
+  res: Response,
+  options: { allowAdmin: boolean; source: 'query' | 'body' }
+): Promise<string | null> {
+  const user = (req as any).authenticatedUser as ServerSession | undefined;
+  if (!user) {
+    res.status(401).json({
+      success: false,
+      code: 'AUTH_REQUIRED',
+      error: 'Authentication required to access subscription billing and entitlements.'
+    });
+    return null;
+  }
+
+  const rawRequestedShopId =
+    options.source === 'query'
+      ? ((req.query.shopId as string | undefined) || (req.headers['x-shop-id'] as string | undefined))
+      : ((req.body?.shopId as string | undefined) || (req.headers['x-shop-id'] as string | undefined));
+
+  if (user.role === 'ADMIN') {
+    if (!options.allowAdmin) {
+      res.status(403).json({
+        success: false,
+        code: 'SUPER_ADMIN_SHOP_ACCESS_FORBIDDEN',
+        error: 'Access denied: Super Admin accounts cannot mutate individual shop subscriptions via shop billing routes.'
+      });
+      return null;
+    }
+    if ((user.authScope && user.authScope !== 'FULL') || (IS_PRODUCTION && !user.isMfaVerified)) {
+      res.status(403).json({
+        success: false,
+        code: 'ADMIN_MFA_REQUIRED',
+        error: 'Multi-factor authentication (MFA) verification is required for Super Admin access.'
+      });
+      return null;
+    }
+    if (!rawRequestedShopId) {
+      res.status(400).json({ success: false, error: 'Shop ID is required.' });
+      return null;
+    }
+    return resolvePrintFlowShopId(rawRequestedShopId);
+  }
+
+  if (user.role !== 'SHOP_OWNER') {
+    res.status(403).json({
+      success: false,
+      code: 'FORBIDDEN_ROLE',
+      error: 'Only authenticated Shop Owners can access shop subscription endpoints.'
+    });
+    return null;
+  }
+
+  if (!user.shopId) {
+    res.status(403).json({
+      success: false,
+      code: 'MISSING_SHOP_BOUNDARY',
+      error: 'Authenticated shop owner account has no associated shop.'
+    });
+    return null;
+  }
+
+  const canonicalOwnerShopId = await resolvePrintFlowShopId(user.shopId);
+
+  if (rawRequestedShopId) {
+    const canonicalRequestedShopId = await resolvePrintFlowShopId(rawRequestedShopId);
+    if (canonicalRequestedShopId !== canonicalOwnerShopId) {
+      logger.warn('Cross-tenant subscription API access blocked', {
+        actorUserId: user.userId,
+        actorShopId: canonicalOwnerShopId,
+        attemptedShopId: canonicalRequestedShopId,
+        path: req.path
+      });
+      res.status(403).json({
+        success: false,
+        code: 'CROSS_TENANT_FORBIDDEN',
+        error: 'Tenant Isolation Violation: You cannot access or modify another shop’s subscription.'
+      });
+      return null;
+    }
+  }
+
+  return canonicalOwnerShopId;
+}
+
+/**
  * GET /api/shop/entitlements & GET /api/subscription/entitlements
- * Returns authoritative subscription feature entitlements for web shop owner dashboard.
+ * Returns authoritative subscription feature entitlements for authenticated shop owner (or MFA-verified admin).
  */
 app.get(['/api/shop/entitlements', '/api/subscription/entitlements'], createRateLimiter(60, 60_000, { bucketKey: 'shop-entitlements' }), async (req: Request, res: Response) => {
   try {
-    const user = (req as any).authenticatedUser as ServerSession | undefined;
-    const requestedShopId = (req.query.shopId as string) || (req.headers['x-shop-id'] as string) || user?.shopId;
-    if (!requestedShopId) {
-      return res.status(400).json({ success: false, error: 'Shop ID is required.' });
-    }
-    const canonicalShopId = await resolvePrintFlowShopId(requestedShopId);
+    const canonicalShopId = await resolveAuthorizedSubscriptionShopId(req, res, { allowAdmin: true, source: 'query' });
+    if (!canonicalShopId) return;
     const entitlements = await subscriptionRepository.getShopEntitlements(canonicalShopId);
     return res.json({ success: true, entitlements });
   } catch (error: any) {
@@ -8189,16 +9825,12 @@ app.get(['/api/shop/entitlements', '/api/subscription/entitlements'], createRate
 
 /**
  * GET /api/subscription/current
- * Returns active subscription, limits, trial countdown, and usage metrics.
+ * Returns active subscription, limits, trial countdown, and usage metrics for authenticated shop.
  */
 app.get('/api/subscription/current', createRateLimiter(60, 60_000, { bucketKey: 'subscription-current' }), async (req: Request, res: Response) => {
   try {
-    const user = (req as any).authenticatedUser as ServerSession | undefined;
-    const requestedShopId = (req.query.shopId as string) || (req.headers['x-shop-id'] as string) || user?.shopId;
-    if (!requestedShopId) {
-      return res.status(400).json({ success: false, error: 'Shop ID is required.' });
-    }
-    const canonicalShopId = await resolvePrintFlowShopId(requestedShopId);
+    const canonicalShopId = await resolveAuthorizedSubscriptionShopId(req, res, { allowAdmin: true, source: 'query' });
+    if (!canonicalShopId) return;
     const subscription = await subscriptionRepository.getShopSubscription(canonicalShopId);
     const entitlements = await subscriptionRepository.getShopEntitlements(canonicalShopId);
     return res.json({
@@ -8214,16 +9846,12 @@ app.get('/api/subscription/current', createRateLimiter(60, 60_000, { bucketKey: 
 
 /**
  * POST /api/subscription/activate-trial
- * Starts a 7-day Starter trial for an eligible shop (one trial per shop enforced).
+ * Starts a 7-day Starter trial for the authenticated shop owner's shop (one trial per shop enforced).
  */
 app.post('/api/subscription/activate-trial', createRateLimiter(10, 60_000, { bucketKey: 'subscription-activate-trial' }), async (req: Request, res: Response) => {
   try {
-    const user = (req as any).authenticatedUser as ServerSession | undefined;
-    const requestedShopId = req.body?.shopId || (req.headers['x-shop-id'] as string) || user?.shopId;
-    if (!requestedShopId) {
-      return res.status(400).json({ success: false, error: 'Shop ID is required to activate trial.' });
-    }
-    const canonicalShopId = await resolvePrintFlowShopId(requestedShopId);
+    const canonicalShopId = await resolveAuthorizedSubscriptionShopId(req, res, { allowAdmin: false, source: 'body' });
+    if (!canonicalShopId) return;
     const subscription = await subscriptionRepository.activateTrial(canonicalShopId);
     const activePolicies = getCachedPlatformPoliciesSync();
     return res.json({
@@ -8239,24 +9867,20 @@ app.post('/api/subscription/activate-trial', createRateLimiter(10, 60_000, { buc
 
 /**
  * POST /api/subscription/create-order
- * Initiates Razorpay checkout order for subscription purchase or upgrade.
+ * Initiates Razorpay checkout order for the authenticated shop owner's subscription purchase or upgrade.
  */
 app.post('/api/subscription/create-order', createRateLimiter(15, 60_000, { bucketKey: 'subscription-create-order' }), async (req: Request, res: Response) => {
   try {
-    const user = (req as any).authenticatedUser as ServerSession | undefined;
+    const canonicalShopId = await resolveAuthorizedSubscriptionShopId(req, res, { allowAdmin: false, source: 'body' });
+    if (!canonicalShopId) return;
     const { planId, billingPeriod = 'MONTHLY' } = req.body || {};
-    const requestedShopId = req.body?.shopId || (req.headers['x-shop-id'] as string) || user?.shopId;
-    if (!requestedShopId) {
-      return res.status(400).json({ success: false, error: 'Shop ID is required.' });
-    }
     if (!planId) {
       return res.status(400).json({ success: false, error: 'Target Plan ID is required.' });
     }
-    const canonicalShopId = await resolvePrintFlowShopId(requestedShopId);
     const order = await subscriptionRepository.createSubscriptionOrder({
       shopId: canonicalShopId,
       planId,
-      billingPeriod: billingPeriod.toUpperCase() === 'YEARLY' ? 'YEARLY' : 'MONTHLY'
+      billingPeriod: String(billingPeriod).toUpperCase() === 'YEARLY' ? 'YEARLY' : 'MONTHLY'
     });
     return res.json({ success: true, ...order });
   } catch (error: any) {
@@ -8267,20 +9891,16 @@ app.post('/api/subscription/create-order', createRateLimiter(15, 60_000, { bucke
 
 /**
  * POST /api/subscription/verify-payment
- * Cryptographically verifies Razorpay payment signature and activates subscription.
+ * Cryptographically verifies Razorpay payment signature + order shop ownership and activates subscription.
  */
 app.post('/api/subscription/verify-payment', createRateLimiter(20, 60_000, { bucketKey: 'subscription-verify-payment' }), async (req: Request, res: Response) => {
   try {
-    const user = (req as any).authenticatedUser as ServerSession | undefined;
+    const canonicalShopId = await resolveAuthorizedSubscriptionShopId(req, res, { allowAdmin: false, source: 'body' });
+    if (!canonicalShopId) return;
     const { razorpayOrderId, razorpayPaymentId, razorpaySignature } = req.body || {};
-    const requestedShopId = req.body?.shopId || (req.headers['x-shop-id'] as string) || user?.shopId;
-    if (!requestedShopId) {
-      return res.status(400).json({ success: false, error: 'Shop ID is required.' });
-    }
     if (!razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
       return res.status(400).json({ success: false, error: 'Order ID, Payment ID, and Signature are required.' });
     }
-    const canonicalShopId = await resolvePrintFlowShopId(requestedShopId);
     const subscription = await subscriptionRepository.verifyAndActivateSubscription({
       shopId: canonicalShopId,
       razorpayOrderId,
@@ -8294,23 +9914,20 @@ app.post('/api/subscription/verify-payment', createRateLimiter(20, 60_000, { buc
     });
   } catch (error: any) {
     logger.error('Failed to verify subscription payment', { error: deepRedact(error) });
-    return res.status(400).json({ success: false, error: error?.message || 'Payment verification failed.' });
+    const status = Number(error?.statusCode) >= 400 && Number(error?.statusCode) < 600 ? Number(error.statusCode) : 400;
+    return res.status(status).json({ success: false, error: error?.message || 'Payment verification failed.' });
   }
 });
 
 /**
  * POST /api/subscription/cancel
- * Cancels subscription auto-renewal. Access remains active until billing period ends.
+ * Cancels subscription auto-renewal for the authenticated shop owner's shop.
  */
 app.post('/api/subscription/cancel', createRateLimiter(10, 60_000, { bucketKey: 'subscription-cancel' }), async (req: Request, res: Response) => {
   try {
-    const user = (req as any).authenticatedUser as ServerSession | undefined;
-    const requestedShopId = req.body?.shopId || (req.headers['x-shop-id'] as string) || user?.shopId;
+    const canonicalShopId = await resolveAuthorizedSubscriptionShopId(req, res, { allowAdmin: false, source: 'body' });
+    if (!canonicalShopId) return;
     const reason = req.body?.reason;
-    if (!requestedShopId) {
-      return res.status(400).json({ success: false, error: 'Shop ID is required.' });
-    }
-    const canonicalShopId = await resolvePrintFlowShopId(requestedShopId);
     const subscription = await subscriptionRepository.cancelSubscription(canonicalShopId, reason);
     const isImmediate = subscription.appliedCancellationPolicy === 'IMMEDIATE';
     return res.json({
@@ -8328,20 +9945,16 @@ app.post('/api/subscription/cancel', createRateLimiter(10, 60_000, { bucketKey: 
 
 /**
  * POST /api/subscription/schedule-downgrade
- * Schedules a plan downgrade for the end of the current billing cycle.
+ * Schedules a plan downgrade for the authenticated shop owner's shop.
  */
 app.post('/api/subscription/schedule-downgrade', createRateLimiter(10, 60_000, { bucketKey: 'subscription-schedule-downgrade' }), async (req: Request, res: Response) => {
   try {
-    const user = (req as any).authenticatedUser as ServerSession | undefined;
+    const canonicalShopId = await resolveAuthorizedSubscriptionShopId(req, res, { allowAdmin: false, source: 'body' });
+    if (!canonicalShopId) return;
     const { targetPlanId } = req.body || {};
-    const requestedShopId = req.body?.shopId || (req.headers['x-shop-id'] as string) || user?.shopId;
-    if (!requestedShopId) {
-      return res.status(400).json({ success: false, error: 'Shop ID is required.' });
-    }
     if (!targetPlanId) {
       return res.status(400).json({ success: false, error: 'Target Plan ID is required.' });
     }
-    const canonicalShopId = await resolvePrintFlowShopId(requestedShopId);
     const subscription = await subscriptionRepository.scheduleDowngrade(canonicalShopId, targetPlanId);
     return res.json({
       success: true,
@@ -8356,16 +9969,12 @@ app.post('/api/subscription/schedule-downgrade', createRateLimiter(10, 60_000, {
 
 /**
  * GET /api/subscription/history
- * Returns payment invoices and transaction history for a shop.
+ * Returns payment invoices and transaction history for authenticated shop (or MFA-verified admin).
  */
 app.get('/api/subscription/history', createRateLimiter(60, 60_000, { bucketKey: 'subscription-history' }), async (req: Request, res: Response) => {
   try {
-    const user = (req as any).authenticatedUser as ServerSession | undefined;
-    const requestedShopId = (req.query.shopId as string) || (req.headers['x-shop-id'] as string) || user?.shopId;
-    if (!requestedShopId) {
-      return res.status(400).json({ success: false, error: 'Shop ID is required.' });
-    }
-    const canonicalShopId = await resolvePrintFlowShopId(requestedShopId);
+    const canonicalShopId = await resolveAuthorizedSubscriptionShopId(req, res, { allowAdmin: true, source: 'query' });
+    if (!canonicalShopId) return;
     const payments = await subscriptionRepository.getPaymentHistory(canonicalShopId);
     return res.json({ success: true, payments });
   } catch (error: any) {
@@ -8576,6 +10185,86 @@ app.get('/api/agent/info', createRateLimiter(60, 60_000, { bucketKey: 'agent-inf
     logger.error('Print agent info retrieval failed', { error: deepRedact(error) });
     return res.status(503).json({ success: false, error: 'Shop and subscription details could not be retrieved.' });
   }
+});
+
+// P1-11: Server-Sent Events (SSE) real-time shop queue updates without holding DB connections open
+app.get(['/api/shop/queue/stream', '/api/shops/:shopId/queue/stream'], requireShopOwnerRole, async (req: Request, res: Response) => {
+  const user = (req as any).authenticatedUser as ServerSession | undefined;
+  if (!user) {
+    return res.status(401).json({ success: false, error: 'Authentication required for queue stream.' });
+  }
+
+  const requestedShopId = String(req.params.shopId || req.query.shopId || user.shopId || '').trim();
+  if (!requestedShopId) {
+    return res.status(400).json({ success: false, error: 'A valid shopId is required for queue stream.' });
+  }
+
+  const canonicalShopId = await resolvePrintFlowShopId(requestedShopId);
+  if (user.role === 'SHOP_OWNER') {
+    if (!user.shopId) {
+      return res.status(403).json({ success: false, error: 'Authenticated shop account is missing a shop boundary.' });
+    }
+    const ownerCanonical = await resolvePrintFlowShopId(user.shopId);
+    if (ownerCanonical !== canonicalShopId) {
+      return res.status(403).json({ success: false, error: 'Tenant Isolation Violation: Cannot subscribe to another shop queue stream.' });
+    }
+  }
+
+  const existingSet = shopQueueSseClients.get(canonicalShopId);
+  if ((existingSet?.size || 0) >= MAX_SSE_CLIENTS_PER_SHOP || getTotalSseClientsCount() >= MAX_SSE_CLIENTS_GLOBAL) {
+    res.setHeader('Retry-After', '15');
+    return res.status(429).json({
+      success: false,
+      code: 'SSE_CONNECTION_LIMIT',
+      error: 'Too many active live queue streams. Please close unused tabs and retry.'
+    });
+  }
+
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const bucket = shopQueueSseClients.get(canonicalShopId) || new Set<Response>();
+  bucket.add(res);
+  shopQueueSseClients.set(canonicalShopId, bucket);
+
+  res.write(`retry: 5000\n`);
+  res.write(
+    `event: connected\ndata: ${JSON.stringify({
+      shopId: canonicalShopId,
+      connectedAt: new Date().toISOString(),
+      poolStats: getSharedPoolStats()
+    })}\n\n`
+  );
+
+  const keepaliveTimer = setInterval(() => {
+    if (res.writableEnded || res.destroyed) {
+      clearInterval(keepaliveTimer);
+      return;
+    }
+    try {
+      res.write(`: keepalive ${Date.now()}\n\n`);
+    } catch {
+      clearInterval(keepaliveTimer);
+    }
+  }, 25_000);
+  keepaliveTimer.unref?.();
+
+  const cleanup = () => {
+    clearInterval(keepaliveTimer);
+    const set = shopQueueSseClients.get(canonicalShopId);
+    if (set) {
+      set.delete(res);
+      if (set.size === 0) shopQueueSseClients.delete(canonicalShopId);
+    }
+  };
+
+  req.on('close', cleanup);
+  res.on('close', cleanup);
+  res.on('error', cleanup);
 });
 
 app.get('/api/shop/:shopId/live', createRateLimiter(60, 60_000, { bucketKey: 'shop-live-status' }), requireShopOwnerRole, async (req: Request, res: Response) => {
@@ -8890,6 +10579,12 @@ app.post('/api/agent/jobs/:id/status', createRateLimiter(120, 60_000, { bucketKe
         // Non-critical mirror write
       }
     }
+    emitShopQueueEvent(canonJobShop || job.shopId, {
+      type: 'JOB_UPDATED',
+      jobId: req.params.id,
+      status,
+      updatedAt
+    });
     return res.json({ success: true, jobId: req.params.id, newStatus: status, updatedAt });
   } catch (error) {
     logger.error('Neon print job status update failed', { jobId: req.params.id, error: deepRedact(error) });
@@ -8994,99 +10689,15 @@ app.get('/api/agent/jobs/:id/file', createRateLimiter(60, 60_000, { bucketKey: '
   let storedFile: { mime: string; filename: string; buffer: Buffer } | undefined | null;
   try {
     job = (await getPrintAgentJob(req.params.id)) as BackendPrintJob | null;
-    if (job && getStorageProvider().isConfigured()) {
-      const requestedFileId = typeof req.query.fileId === 'string' ? req.query.fileId : '';
-      const targetFile = requestedFileId
-        ? job.files.find((item) => item.id === requestedFileId)
-        : job.files.length === 1 ? job.files[0] : undefined;
-      if (targetFile) {
-        const ext = path.extname(targetFile.fileName) || '.pdf';
-        const canonicalJobShopId = await resolvePrintFlowShopId(job.shopId).catch(() => job!.shopId);
-        const candidatePaths = Array.from(
-          new Set(
-            [
-              (targetFile as any).objectPath,
-              buildObjectPath(canonicalJobShopId, job.id, targetFile.id, ext),
-              buildObjectPath(job.shopId, job.id, targetFile.id, ext),
-              ...(job.checkoutSessionId
-                ? [
-                    buildObjectPath(canonicalJobShopId, job.checkoutSessionId, targetFile.id, ext),
-                    buildObjectPath(job.shopId, job.checkoutSessionId, targetFile.id, ext)
-                  ]
-                : [])
-            ].filter((p): p is string => Boolean(p))
-          )
-        );
-
-        let downloadedBuffer: Buffer | null = null;
-        for (const candidatePath of candidatePaths) {
-          try {
-            downloadedBuffer = await getStorageProvider().download(candidatePath);
-            if (downloadedBuffer) break;
-          } catch {
-            // Try next candidate path
-          }
-        }
-
-        if (downloadedBuffer) {
-          const sig = verifyFileSignature(downloadedBuffer);
-          let mime = sig.isValid && sig.mimeType ? sig.mimeType : undefined;
-          if (!mime && (targetFile as any).mime) {
-            mime = (targetFile as any).mime;
-          }
-          if (!mime) {
-            const dbFile = await getPrintAgentJobFile(job.id, targetFile.id);
-            if (dbFile?.mime) mime = dbFile.mime;
-          }
-          if (!mime) {
-            const lowerExt = ext.toLowerCase();
-            if (lowerExt === '.png') mime = 'image/png';
-            else if (lowerExt === '.jpg' || lowerExt === '.jpeg') mime = 'image/jpeg';
-            else if (lowerExt === '.webp') mime = 'image/webp';
-            else mime = 'application/pdf';
-          }
-
-          storedFile = {
-            mime,
-            filename: targetFile.fileName,
-            buffer: downloadedBuffer
-          };
-        }
-      }
-    }
-
-    if (!storedFile && job) {
-      const requestedFileId = typeof req.query.fileId === 'string' ? req.query.fileId : '';
-      const file = requestedFileId
-        ? job.files.find((item) => item.id === requestedFileId)
-        : job.files.length === 1 ? job.files[0] : undefined;
-      if (file) {
-        storedFile = await getPrintAgentJobFile(job.id, file.id);
-        if (!storedFile) {
-          const fallbackMem = stagedBufferFallbackMap.get(file.id);
-          if (fallbackMem) {
-            storedFile = {
-              mime: fallbackMem.mime,
-              filename: fallbackMem.filename,
-              buffer: fallbackMem.buffer
-            };
-          }
-        }
-        if (storedFile && storedFile.buffer) {
-          const sig = verifyFileSignature(storedFile.buffer);
-          if (sig.isValid && sig.mimeType) {
-            storedFile.mime = sig.mimeType;
-          }
-        }
-      }
-    }
   } catch (error) {
-    logger.error('Neon print document lookup failed', { jobId: req.params.id, error: deepRedact(error) });
-    return res.status(503).json({ success: false, error: 'Print document storage is temporarily unavailable.' });
+    logger.error('Neon print job lookup failed', { jobId: req.params.id, error: deepRedact(error) });
+    return res.status(503).json({ success: false, error: 'Print job storage is temporarily unavailable.' });
   }
   if (!job) {
     return res.status(404).json({ success: false, error: 'Print job not found.' });
   }
+
+  // P0-07: Enforce strict shop ownership, payment confirmation, and claim ownership BEFORE fetching document bytes
   const [canonJobShop, canonAgentShop] = await Promise.all([
     resolvePrintFlowShopId(job.shopId),
     resolvePrintFlowShopId(agentCheck.shopId)
@@ -9100,6 +10711,7 @@ app.get('/api/agent/jobs/:id/file', createRateLimiter(60, 60_000, { bucketKey: '
   if (job.claimedBy !== agentId) {
     return res.status(403).json({ success: false, error: 'Job is not claimed by this agent.' });
   }
+
   const requestedFileId = typeof req.query.fileId === 'string' ? req.query.fileId : '';
   const jobFile = requestedFileId
     ? job.files.find((file) => file.id === requestedFileId)
@@ -9107,11 +10719,93 @@ app.get('/api/agent/jobs/:id/file', createRateLimiter(60, 60_000, { bucketKey: '
   if (!jobFile) {
     return res.status(400).json({ success: false, error: 'A valid print file ID is required.' });
   }
+
+  try {
+    if (getStorageProvider().isConfigured()) {
+      const ext = path.extname(jobFile.fileName) || '.pdf';
+      const candidatePaths = Array.from(
+        new Set(
+          [
+            (jobFile as any).objectPath,
+            buildObjectPath(canonJobShop, job.id, jobFile.id, ext),
+            buildObjectPath(job.shopId, job.id, jobFile.id, ext),
+            ...(job.checkoutSessionId
+              ? [
+                  buildObjectPath(canonJobShop, job.checkoutSessionId, jobFile.id, ext),
+                  buildObjectPath(job.shopId, job.checkoutSessionId, jobFile.id, ext)
+                ]
+              : [])
+          ].filter((p): p is string => Boolean(p))
+        )
+      );
+
+      let downloadedBuffer: Buffer | null = null;
+      for (const candidatePath of candidatePaths) {
+        try {
+          downloadedBuffer = await getStorageProvider().download(candidatePath);
+          if (downloadedBuffer) break;
+        } catch {
+          // Try next candidate path
+        }
+      }
+
+      if (downloadedBuffer) {
+        const sig = verifyFileSignature(downloadedBuffer);
+        let mime = sig.isValid && sig.mimeType ? sig.mimeType : undefined;
+        if (!mime && (jobFile as any).mime) {
+          mime = (jobFile as any).mime;
+        }
+        if (!mime) {
+          const dbFile = await getPrintAgentJobFile(job.id, jobFile.id);
+          if (dbFile?.mime) mime = dbFile.mime;
+        }
+        if (!mime) {
+          const lowerExt = ext.toLowerCase();
+          if (lowerExt === '.png') mime = 'image/png';
+          else if (lowerExt === '.jpg' || lowerExt === '.jpeg') mime = 'image/jpeg';
+          else if (lowerExt === '.webp') mime = 'image/webp';
+          else mime = 'application/pdf';
+        }
+
+        storedFile = {
+          mime,
+          filename: jobFile.fileName,
+          buffer: downloadedBuffer
+        };
+      }
+    }
+
+    if (!storedFile) {
+      storedFile = await getPrintAgentJobFile(job.id, jobFile.id);
+      if (!storedFile && !IS_PRODUCTION) {
+        const devTemp = readDevStagedTempFile(jobFile.id);
+        if (devTemp) {
+          storedFile = {
+            mime: devTemp.mime,
+            filename: devTemp.filename,
+            buffer: devTemp.buffer
+          };
+        }
+      }
+      if (storedFile && storedFile.buffer) {
+        const sig = verifyFileSignature(storedFile.buffer);
+        if (sig.isValid && sig.mimeType) {
+          storedFile.mime = sig.mimeType;
+        }
+      }
+    }
+  } catch (error) {
+    logger.error('Neon print document lookup failed', { jobId: req.params.id, error: deepRedact(error) });
+    return res.status(503).json({ success: false, error: 'Print document storage is temporarily unavailable.' });
+  }
+
   if (!storedFile) {
     return res.status(404).json({ success: false, error: 'Print document is not available in private storage.' });
   }
 
   res.setHeader('Content-Type', storedFile.mime);
+  res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Disposition', `attachment; filename="${storedFile.filename}"`);
   return res.send(storedFile.buffer);
@@ -10062,7 +11756,11 @@ app.post('/api/guest/checkout/init', createRateLimiter(30, 60_000, { bucketKey: 
  * Validates, inspects, and uploads a print document to private storage,
  * and attaches metadata durably to the guest checkout session.
  */
-app.post('/api/guest/checkout/:jobId/upload', createRateLimiter(30, 60_000, { bucketKey: 'guest-checkout-upload' }), async (req: Request, res: Response) => {
+app.post(
+  '/api/guest/checkout/:jobId/upload',
+  enforceUploadContentLengthLimit('json'),
+  createRateLimiter(30, 60_000, { bucketKey: 'guest-checkout-upload', persistent: true }),
+  async (req: Request, res: Response) => {
   try {
     const { jobId } = req.params;
     const trackingToken = req.header('x-print-tracking-token') || req.body?.trackingToken;
@@ -10106,9 +11804,13 @@ app.post('/api/guest/checkout/:jobId/upload', createRateLimiter(30, 60_000, { bu
         error: `Uploaded file exceeds the ${platformMaxUploadMb} MB platform upload limit.`
       });
     }
-    const inspected = inspectDocument(buffer);
+    const inspected = await inspectDocumentAsync(buffer, fileName);
     if (!inspected.isValid || !inspected.mimeType) {
-      return res.status(400).json({ success: false, error: inspected.error || 'Invalid print document.' });
+      return res.status(400).json({
+        success: false,
+        code: inspected.code || 'INVALID_CONTENT',
+        error: inspected.error || 'Invalid print document.'
+      });
     }
 
     // Upload to private Supabase storage
@@ -11385,37 +13087,21 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
 async function startServer() {
   try {
     await initializePaymentTables();
+    // P0-03: Never automatically overwrite or seed hardcoded Super Admin passwords on startup.
+    // Verify admin account presence read-only and guide operator to scripts/bootstrap-admin.ts if absent.
     if (isNeonDatabaseConfigured()) {
       const pool = requirePostgresPool();
-      const adminHash = hashPassword(ADMIN_PASSWORD);
-      // Remove legacy predictable admin credentials and duplicate conflicting rows
-      await pool.query(
-        `DELETE FROM public.printflow_users
-         WHERE (LOWER(email) IN ('admin@printflow.io', 'admin@easytoprint.io') OR LOWER(email) = $1)
-           AND id != 'usr_admin'`,
-        [ADMIN_EMAIL]
+      const adminCheck = await pool.query(
+        `SELECT COUNT(*)::int AS admin_count FROM public.printflow_users WHERE role = 'ADMIN'`
       );
-      await pool.query(
-        `DELETE FROM public.printflow_users
-         WHERE LOWER(email) IN ('admin@printflow.io', 'admin@easytoprint.io')
-           AND LOWER(email) != $1`,
-        [ADMIN_EMAIL]
-      );
-      await pool.query(`
-        INSERT INTO public.printflow_users (id, email, password_hash, full_name, phone, role, shop_id, failed_attempts, lockout_until, created_at, updated_at)
-        VALUES ('usr_admin', $1, $2, 'Platform Super Admin', '9876543200', 'ADMIN', 'platform_admin', 0, NULL, NOW(), NOW())
-        ON CONFLICT (id) DO UPDATE SET
-          email = EXCLUDED.email,
-          password_hash = EXCLUDED.password_hash,
-          role = 'ADMIN',
-          shop_id = 'platform_admin',
-          failed_attempts = 0,
-          lockout_until = NULL,
-          updated_at = NOW()
-      `, [ADMIN_EMAIL, adminHash]);
+      if (Number(adminCheck.rows[0]?.admin_count || 0) === 0) {
+        logger.warn(
+          '[Server] No ADMIN user exists in public.printflow_users. Run the one-time CLI bootstrap script (scripts/bootstrap-admin.ts) to provision a Super Admin securely.'
+        );
+      }
     }
     await getPlatformPolicies({ bypassCache: true }).catch(() => {});
-    logger.info('[Server] Supabase PostgreSQL database tables, platform policies, and admin user initialized.');
+    logger.info('[Server] PostgreSQL database tables and platform policies initialized.');
   } catch (err) {
     console.warn('[Server] Initial database table check deferred (non-fatal):', err);
   }
@@ -11540,6 +13226,8 @@ async function startServer() {
 
   const handleShutdown = async (signal: string) => {
     logger.info(`Received ${signal}. Initiating graceful shutdown...`);
+    closeAllShopQueueSseClients();
+    cleanupAbandonedTempFiles(true);
     httpServer.close(async () => {
       logger.info('HTTP server closed. Draining database connection pool...');
       try {

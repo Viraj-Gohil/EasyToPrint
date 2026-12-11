@@ -190,7 +190,13 @@ import {
   generateRecoveryCodes,
   consumeRecoveryCode
 } from './clientSecurity';
-import { apiUrl, authenticatedFetch, parseJsonResponse } from './apiConfig';
+import {
+  apiUrl,
+  authenticatedFetch,
+  parseJsonResponse,
+  setInMemoryAccessToken,
+  clearLegacyAccessTokenStorage
+} from './apiConfig';
 import {
   ADMIN_LOGIN_PATH,
   ADMIN_DASHBOARD_PATH,
@@ -231,7 +237,15 @@ interface AppContextType {
     planId?: string;
   }) => Promise<{ success: boolean; message?: string; requireEmailVerification?: boolean; email?: string }> | { success: boolean; message?: string; requireEmailVerification?: boolean; email?: string };
   login: (email: string, password: string) => Promise<{ success: boolean; message?: string; user?: UserProfile }>;
-  adminLogin: (email: string, password: string) => Promise<{ success: boolean; message?: string }>;
+  adminLogin: (email: string, password: string, mfaCode?: string) => Promise<{
+    success: boolean;
+    message?: string;
+    mfaRequired?: boolean;
+    mfaEnrollmentRequired?: boolean;
+    mfaEnrolled?: boolean;
+    pendingToken?: string;
+  }>;
+  completeAdminMfaSession: (accessToken: string, user: { id: string; email: string; fullName: string; shopId?: string }) => void;
   forgotPassword: (email: string) => Promise<{ success: boolean; message?: string; devResetLink?: string }>;
   resetPassword: (token: string, newPassword: string) => Promise<{ success: boolean; message?: string }>;
   logout: () => void;
@@ -573,22 +587,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [dataLoadError, setDataLoadError] = useState<string | null>(null);
   const [isCloudSynced, setIsCloudSynced] = useState<boolean>(false);
 
-  // Restore authenticated session from HttpOnly cookie or Bearer token on mount
+  // Restore authenticated session from HttpOnly cookie on mount (P1-14: no localStorage JWT)
   useEffect(() => {
-    let storedToken: string | null = null;
-    try {
-      storedToken = typeof window !== 'undefined' ? window.localStorage.getItem('printflow_access_token') : null;
-    } catch {}
+    clearLegacyAccessTokenStorage();
 
     fetch(apiUrl('/api/auth/session'), {
-      credentials: 'include',
-      headers: storedToken ? { Authorization: `Bearer ${storedToken}` } : {}
+      credentials: 'include'
     })
       .then(async (res) => {
         if (res.status === 401) {
-          try {
-            window.localStorage.removeItem('printflow_access_token');
-          } catch {}
+          setInMemoryAccessToken(null);
           return null;
         }
         const parsed = await parseJsonResponse<any>(res);
@@ -596,6 +604,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
       .then((data) => {
         if (data?.success && data?.user) {
+          // Do not enter full dashboard state if an admin session is still awaiting MFA step-up/enrollment
+          if (data.mfaRequired || (data.user.authScope && data.user.authScope !== 'FULL')) {
+            return;
+          }
           setCurrentUser(data.user);
           if (data.user.shopId) setActiveShopIdState(data.user.shopId);
         }
@@ -769,7 +781,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { success: true, requireEmailVerification: true, email: resData.email };
       }
       if (resData.accessToken) {
-        localStorage.setItem('printflow_access_token', resData.accessToken);
+        setInMemoryAccessToken(resData.accessToken);
       }
       serverShop = resData.shop;
       serverUser = {
@@ -779,7 +791,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         phone: data.phone.trim(),
         role: resData.user.role,
         shopId: resData.user.shopId,
-        password: data.password,
         createdAt: new Date().toISOString()
       };
     } catch (err: any) {
@@ -830,7 +841,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (data.accessToken) {
-        localStorage.setItem('printflow_access_token', data.accessToken);
+        setInMemoryAccessToken(data.accessToken);
       }
 
       const serverUser: UserProfile = {
@@ -857,15 +868,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Authentication: Admin Dedicated Obscured Login Endpoint
-  const adminLogin = async (email: string, password: string): Promise<{ success: boolean; message?: string }> => {
+  const completeAdminMfaSession = (
+    accessToken: string,
+    user: { id: string; email: string; fullName: string; shopId?: string }
+  ) => {
+    if (accessToken) {
+      setInMemoryAccessToken(accessToken);
+    }
+    const adminUser: UserProfile = {
+      id: user.id,
+      email: user.email,
+      fullName: user.fullName || 'Platform Super Admin',
+      role: 'ADMIN',
+      shopId: user.shopId || 'platform_admin',
+      createdAt: new Date().toISOString()
+    };
+    setCurrentUser(adminUser);
+    showToast('Admin Access Granted', 'Logged in as Platform Super Admin (MFA Verified)', 'success', 3000);
+    navigate(consumeIntendedReturnPath('ADMIN'));
+  };
+
+  // Authentication: Admin Dedicated Obscured Login Endpoint (with Mandatory Production MFA Support)
+  const adminLogin = async (
+    email: string,
+    password: string,
+    mfaCode?: string
+  ): Promise<{
+    success: boolean;
+    message?: string;
+    mfaRequired?: boolean;
+    mfaEnrollmentRequired?: boolean;
+    mfaEnrolled?: boolean;
+    pendingToken?: string;
+  }> => {
     const trimmedEmail = email.trim().toLowerCase();
     try {
       const response = await fetch(apiUrl(ADMIN_API_LOGIN_PATH), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         credentials: 'include',
-        body: JSON.stringify({ email: trimmedEmail, password })
+        body: JSON.stringify({
+          email: trimmedEmail,
+          password,
+          ...(mfaCode ? { mfaCode: mfaCode.trim() } : {})
+        })
       });
       const parsed = await parseJsonResponse<any>(response);
       if (!parsed.data) {
@@ -876,14 +922,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { success: false, message: data.error || 'Invalid administrator credentials. Access restricted.' };
       }
 
-      if (data.user.role !== 'ADMIN') {
+      if (data.user?.role !== 'ADMIN') {
         return { success: false, message: 'Access denied. Account does not have administrator privileges.' };
       }
 
+      if (data.mfaRequired) {
+        return {
+          success: true,
+          mfaRequired: true,
+          mfaEnrollmentRequired: Boolean(data.mfaEnrollmentRequired),
+          mfaEnrolled: Boolean(data.mfaEnrolled),
+          pendingToken: data.accessToken
+        };
+      }
+
       if (data.accessToken) {
-        try {
-          localStorage.setItem('printflow_access_token', data.accessToken);
-        } catch {}
+        setInMemoryAccessToken(data.accessToken);
       }
 
       const adminUser: UserProfile = {
@@ -1031,8 +1085,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setCurrentUser(null);
     setIsMfaStepUpVerified(false);
+    setInMemoryAccessToken(null);
+    clearLegacyAccessTokenStorage();
     try {
-      window.localStorage.removeItem('printflow_access_token');
       window.sessionStorage.removeItem('easytoprint_return_to');
     } catch {}
 
@@ -1905,7 +1960,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (currentUser.role === 'ADMIN' && shops.length === 0) return;
 
     let cancelled = false;
+    let syncInFlight = false;
+    let sseConnected = false;
+    let eventSource: EventSource | null = null;
+    let pollTimer: number | null = null;
+    let sseDebounceTimer: number | null = null;
+    let sseReconnectTimer: number | null = null;
+    let sseRetryDelayMs = 2000;
+    let lastPrintersFingerprint = '';
+    let lastJobsFingerprint = '';
+
     const syncShopLiveData = async () => {
+      if (cancelled || syncInFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      syncInFlight = true;
       try {
         const response = await authenticatedFetch(`/api/shop/${encodeURIComponent(activeShop.id)}/live`, {
           headers: {
@@ -1953,19 +2021,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           lastSeen: printer.isOnline ? 'Online' : printer.status,
           createdAt: new Date().toISOString()
         }));
-        setPrinters((previous) => {
-          const previousById = new Map(previous.map((printer) => [printer.id, printer]));
-          const next = [
-            ...previous.filter((printer) => !(printer.shopId === activeShop.id && printer.agentManaged)),
-            ...syncedPrinters.map((printer) => ({
-              ...printer,
-              createdAt: previousById.get(printer.id)?.createdAt || printer.createdAt
-            }))
-          ];
-          if (JSON.stringify(previous) === JSON.stringify(next)) return previous;
-          setStoredItem('printers', next);
-          return next;
-        });
+
+        const nextPrintersFingerprint = syncedPrinters
+          .map((p) => `${p.id}|${p.status}|${p.isEnabled}|${p.lastSeen}`)
+          .join(';');
+        if (nextPrintersFingerprint !== lastPrintersFingerprint) {
+          lastPrintersFingerprint = nextPrintersFingerprint;
+          setPrinters((previous) => {
+            const previousById = new Map(previous.map((printer) => [printer.id, printer]));
+            const next = [
+              ...previous.filter((printer) => !(printer.shopId === activeShop.id && printer.agentManaged)),
+              ...syncedPrinters.map((printer) => ({
+                ...printer,
+                createdAt: previousById.get(printer.id)?.createdAt || printer.createdAt
+              }))
+            ];
+            if (JSON.stringify(previous) === JSON.stringify(next)) return previous;
+            setStoredItem('printers', next);
+            return next;
+          });
+        }
 
         const backendJobs = (data.jobs || []).map((job: any): PrintJob => {
           return {
@@ -2009,35 +2084,149 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             expiresAt: new Date(Date.parse(job.createdAt) + 48 * 60 * 60 * 1000).toISOString()
           };
         });
-        setPrintJobs((previous) => {
-          const updates = new Map(backendJobs.map((job: PrintJob) => [job.id, job]));
-          const next = previous.map((job) => {
-            const update = updates.get(job.id);
-            return update ? { ...job, ...(update as PrintJob), files: job.files } : job;
-          });
-          const existingIds = new Set(previous.map((job) => job.id));
-          for (const job of backendJobs) {
-            if (!existingIds.has(job.id)) {
-              next.push(job);
+
+        const nextJobsFingerprint = backendJobs
+          .map((j: PrintJob) => `${j.id}|${j.printStatus}|${j.paymentStatus}|${j.updatedAt}|${j.assignedPrinterName || ''}|${j.notes || ''}`)
+          .join(';');
+        if (nextJobsFingerprint !== lastJobsFingerprint) {
+          lastJobsFingerprint = nextJobsFingerprint;
+          setPrintJobs((previous) => {
+            const updates = new Map(backendJobs.map((job: PrintJob) => [job.id, job]));
+            const next = previous.map((job) => {
+              const update = updates.get(job.id);
+              return update ? { ...job, ...(update as PrintJob), files: job.files } : job;
+            });
+            const existingIds = new Set(previous.map((job) => job.id));
+            for (const job of backendJobs) {
+              if (!existingIds.has(job.id)) {
+                next.push(job);
+              }
             }
-          }
-          const uniqueNext = Array.from(new Map(next.map(j => [j.id, j])).values());
-          if (JSON.stringify(previous) === JSON.stringify(uniqueNext)) return previous;
-          setStoredItem('print_jobs', uniqueNext);
-          return uniqueNext;
-        });
+            const uniqueNext = Array.from(new Map(next.map(j => [j.id, j])).values());
+            if (JSON.stringify(previous) === JSON.stringify(uniqueNext)) return previous;
+            setStoredItem('print_jobs', uniqueNext);
+            return uniqueNext;
+          });
+        }
       } catch (error) {
         if (!cancelled) console.error('PrintFlow live shop sync failed:', error);
+      } finally {
+        syncInFlight = false;
       }
     };
 
-    void syncShopLiveData();
-    const timer = window.setInterval(() => void syncShopLiveData(), 3000);
+    const scheduleAdaptivePoll = () => {
+      if (cancelled) return;
+      if (pollTimer !== null) {
+        window.clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      // P1-14: Slow safety-net poll when SSE stream is active; moderate fallback when SSE is unavailable.
+      const delayMs = sseConnected ? 15000 : 6000;
+      pollTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+          void syncShopLiveData().finally(scheduleAdaptivePoll);
+        } else {
+          scheduleAdaptivePoll();
+        }
+      }, delayMs);
+    };
+
+    const triggerDebouncedSync = () => {
+      if (cancelled) return;
+      if (sseDebounceTimer !== null) {
+        window.clearTimeout(sseDebounceTimer);
+      }
+      sseDebounceTimer = window.setTimeout(() => {
+        sseDebounceTimer = null;
+        void syncShopLiveData();
+      }, 300);
+    };
+
+    const connectQueueStream = () => {
+      if (cancelled || currentUser.role !== 'SHOP_OWNER' || typeof EventSource === 'undefined') {
+        return;
+      }
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      try {
+        const streamUrl = apiUrl(`/api/shop/queue/stream?shopId=${encodeURIComponent(activeShop.id)}`);
+        const es = new EventSource(streamUrl, { withCredentials: true });
+        eventSource = es;
+
+        es.addEventListener('connected', () => {
+          if (cancelled) return;
+          sseConnected = true;
+          sseRetryDelayMs = 2000;
+        });
+
+        es.addEventListener('queue_update', () => {
+          if (cancelled) return;
+          triggerDebouncedSync();
+        });
+
+        es.onerror = () => {
+          sseConnected = false;
+          try {
+            es.close();
+          } catch {}
+          if (eventSource === es) {
+            eventSource = null;
+          }
+          if (!cancelled && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
+            const delay = sseRetryDelayMs;
+            sseRetryDelayMs = Math.min(30000, sseRetryDelayMs * 2);
+            sseReconnectTimer = window.setTimeout(connectQueueStream, delay);
+          }
+        };
+      } catch {
+        sseConnected = false;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (cancelled) return;
+      if (document.visibilityState === 'hidden') {
+        if (eventSource) {
+          try {
+            eventSource.close();
+          } catch {}
+          eventSource = null;
+          sseConnected = false;
+        }
+      } else {
+        void syncShopLiveData();
+        if (!eventSource && currentUser.role === 'SHOP_OWNER') {
+          connectQueueStream();
+        }
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    void syncShopLiveData().finally(scheduleAdaptivePoll);
+    connectQueueStream();
+
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      if (sseDebounceTimer !== null) window.clearTimeout(sseDebounceTimer);
+      if (sseReconnectTimer !== null) window.clearTimeout(sseReconnectTimer);
+      if (eventSource) {
+        try {
+          eventSource.close();
+        } catch {}
+        eventSource = null;
+      }
     };
-  }, [activeShop.id, activeShop.name, currentUser]);
+  }, [activeShop.id, activeShop.name, currentUser?.id, currentUser?.role, shops.length]);
 
   const createPrintJob = (data: {
     id?: string;
@@ -2941,6 +3130,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         registerShop,
         login,
         adminLogin,
+        completeAdminMfaSession,
         forgotPassword,
         resetPassword,
         logout,

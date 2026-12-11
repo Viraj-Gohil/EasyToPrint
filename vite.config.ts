@@ -25,6 +25,18 @@ export default defineConfig(() => {
             ) {
               return 'react-vendor';
             }
+            if (id.includes('/node_modules/lucide-react/')) {
+              return 'icons-vendor';
+            }
+            if (id.includes('/node_modules/framer-motion/') || id.includes('/node_modules/motion/')) {
+              return 'motion-vendor';
+            }
+            if (id.includes('/node_modules/pdf-lib/') || id.includes('/node_modules/pdfjs-dist/')) {
+              return 'pdf-vendor';
+            }
+            if (id.includes('/node_modules/d3') || id.includes('/node_modules/recharts')) {
+              return 'charts-vendor';
+            }
           },
         },
       },

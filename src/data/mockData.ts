@@ -614,28 +614,15 @@ export const INITIAL_AGENTS: ElectronAgent[] = [
   }
 ];
 
-export const INITIAL_USERS = [
-  {
-    id: 'usr_owner_2',
-    email: 'vikram.royalcyber@gmail.com',
-    password: 'shop',
-    fullName: 'Vikram Singh',
-    role: 'SHOP_OWNER' as const,
-    phone: '9819234567',
-    shopId: 'shop_royal_cyber',
-    createdAt: '2026-02-10T09:00:00Z'
-  },
-  {
-    id: 'usr_owner_3',
-    email: 'sunita.campusprints@gmail.com',
-    password: 'shop',
-    fullName: 'Sunita Sharma',
-    role: 'SHOP_OWNER' as const,
-    phone: '9845098765',
-    shopId: 'shop_univ_campus',
-    createdAt: '2026-03-01T07:30:00Z'
-  }
-];
+export const INITIAL_USERS: Array<{
+  id: string;
+  email: string;
+  fullName: string;
+  role: 'SHOP_OWNER';
+  phone: string;
+  shopId: string;
+  createdAt: string;
+}> = [];
 
 export const INITIAL_PRINT_JOBS: PrintJob[] = [
   {

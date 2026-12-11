@@ -324,11 +324,24 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
   useEffect(() => {
     lastStatusFetchAtRef.current = 0;
     void checkAgentAvailability(undefined, { showSpinner: false });
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void checkAgentAvailability(undefined, { showSpinner: false });
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void checkAgentAvailability(undefined, { showSpinner: false });
     }, 10000);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+    };
   }, [shopSlug, checkAgentAvailability]);
 
   // Load alternative online shops if current shop is offline
@@ -638,25 +651,60 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
           };
         };
         if (!response.ok || !data.success || !data.job?.printStatus || cancelled) return;
-        setActiveJob((previous) => previous?.id === activeJob.id
-          ? {
-              ...previous,
-              printStatus: data.job!.printStatus!,
-              updatedAt: data.job!.updatedAt || previous.updatedAt,
-              assignedPrinterName: data.job!.printerName || previous.assignedPrinterName,
-              notes: data.job!.errorMessage || previous.notes,
-              retrySafe: data.job!.retrySafe
-            }
-          : previous);
+        setActiveJob((previous) => {
+          if (previous?.id !== activeJob.id) return previous;
+          const nextStatus = data.job!.printStatus!;
+          const nextUpdatedAt = data.job!.updatedAt || previous.updatedAt;
+          const nextPrinter = data.job!.printerName || previous.assignedPrinterName;
+          const nextNotes = data.job!.errorMessage || previous.notes;
+          const nextRetrySafe = data.job!.retrySafe;
+          if (
+            previous.printStatus === nextStatus &&
+            previous.updatedAt === nextUpdatedAt &&
+            previous.assignedPrinterName === nextPrinter &&
+            previous.notes === nextNotes &&
+            previous.retrySafe === nextRetrySafe
+          ) {
+            return previous;
+          }
+          return {
+            ...previous,
+            printStatus: nextStatus,
+            updatedAt: nextUpdatedAt,
+            assignedPrinterName: nextPrinter,
+            notes: nextNotes,
+            retrySafe: nextRetrySafe
+          };
+        });
       } catch {
         // Keep showing the last confirmed status while the backend is unreachable.
       }
     };
-    void refreshStatus();
-    const timer = window.setInterval(() => void refreshStatus(), 3000);
+    let statusInFlight = false;
+    const runStatusPoll = () => {
+      if (cancelled || statusInFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      statusInFlight = true;
+      void refreshStatus().finally(() => {
+        statusInFlight = false;
+      });
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        runStatusPoll();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+    runStatusPoll();
+    const timer = window.setInterval(runStatusPoll, 4000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
     };
   }, [activeJob?.id, activeJob?.trackingToken, activeJob?.printStatus, activeJob?.retrySafe]);
 
@@ -1868,15 +1916,19 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
       const startPolling = (orderIdToPoll: string) => {
         stopPolling();
         let pollCount = 0;
-        const maxPolls = 40; // 40 * 2.5s = ~100s
+        let checkInFlight = false;
+        const maxPolls = 40; // 40 * 3s = ~120s
 
-        pollingTimerRef.current = setInterval(async () => {
+        const pollOnce = async () => {
+          if (checkInFlight) return;
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
           pollCount++;
           if (pollCount > maxPolls) {
             stopPolling();
             return;
           }
 
+          checkInFlight = true;
           try {
             const check = await checkRazorpayOrderStatus(orderIdToPoll, shop.id);
             if (check.status === 'PAID' && check.paymentId) {
@@ -1908,8 +1960,14 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
             }
           } catch (_) {
             // Silently ignore transient network pauses during polling
+          } finally {
+            checkInFlight = false;
           }
-        }, 2500);
+        };
+
+        pollingTimerRef.current = setInterval(() => {
+          void pollOnce();
+        }, 3000);
       };
 
       startPolling(backendOrderId);
@@ -2337,11 +2395,11 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {/* 1. Track Button (position it on the left of right section) */}
             <a
-              href="#/track-print"
-              className="h-8 sm:h-9 px-2.5 sm:px-3 bg-[#E8F8EC] hover:bg-[#d5f3dc] text-[#008F25] font-medium text-xs rounded-xl border border-[#A7F3D0] transition-colors flex items-center gap-1 sm:gap-1.5 shrink-0 shadow-2xs"
+              href="/track-print"
+              className="h-10 px-3 bg-[#E8F8EC] hover:bg-[#d5f3dc] text-[#007017] font-semibold text-xs rounded-xl border border-[#A7F3D0] transition-colors flex items-center gap-1.5 shrink-0 shadow-2xs"
               title="Track Print Order"
             >
-              <Search className="w-3.5 h-3.5 text-[#00B32D] shrink-0" />
+              <Search className="w-3.5 h-3.5 text-[#00851B] shrink-0" aria-hidden="true" />
               <span>Track</span>
             </a>
 
@@ -2349,40 +2407,40 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
             <button
               type="button"
               onClick={() => setHelpOpen(true)}
-              className="h-8 sm:h-9 w-8 sm:w-9 bg-white hover:bg-slate-50 text-[#646B65] font-medium text-xs rounded-xl border border-[#E1E7E1] transition-colors flex items-center justify-center shrink-0 shadow-2xs cursor-pointer"
+              className="h-10 w-10 bg-white hover:bg-slate-50 text-[#4B554D] font-medium text-xs rounded-xl border border-[#E1E7E1] transition-colors flex items-center justify-center shrink-0 shadow-2xs cursor-pointer"
               title="How to Print / Information"
-              aria-label="Info"
+              aria-label="How to print information"
             >
-              <HelpCircle className="w-4 h-4 text-[#646B65] shrink-0" />
+              <HelpCircle className="w-4 h-4 text-[#4B554D] shrink-0" aria-hidden="true" />
             </button>
           </div>
         </div>
 
         {/* 2. PROGRESS STEPPER (Only Upload, Review, Pay) */}
         {currentStep <= 3 && (
-          <div className="border-t border-[#E1E7E1] bg-white py-3 px-4">
+          <div className="border-t border-[#E1E7E1] bg-white py-1.5 px-4">
             <div className="max-w-md mx-auto flex items-center justify-between text-xs">
               {/* Step 1: Upload */}
               <button
                 type="button"
                 onClick={() => goToStepImmediate(1)}
-                className="flex items-center gap-1.5 font-bold cursor-pointer touch-manipulation active:scale-95 transition-transform"
+                className="min-h-[44px] px-1 flex items-center gap-1.5 font-bold cursor-pointer touch-manipulation active:scale-95 transition-transform"
               >
                 <div
                   className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold transition-all ${
                     currentStep > 1
-                      ? 'bg-[#00B32D] text-white'
-                      : 'bg-[#00B32D] text-white ring-2 ring-[#00B32D]/20'
+                      ? 'bg-[#00851B] text-white'
+                      : 'bg-[#00851B] text-white ring-2 ring-[#00851B]/20'
                   }`}
                 >
-                  {currentStep > 1 ? <Check className="w-3.5 h-3.5" /> : '1'}
+                  {currentStep > 1 ? <Check className="w-3.5 h-3.5" aria-hidden="true" /> : '1'}
                 </div>
-                <span className={currentStep >= 1 ? 'text-[#008F25]' : 'text-[#646B65]'}>Upload</span>
+                <span className={currentStep >= 1 ? 'text-[#007017]' : 'text-[#4B554D]'}>Upload</span>
               </button>
 
               <div
-                className={`h-0.5 flex-1 mx-3 sm:mx-4 transition-colors ${
-                  currentStep >= 2 ? 'bg-[#00B32D]' : 'bg-[#E1E7E1]'
+                className={`h-0.5 flex-1 mx-2 sm:mx-4 transition-colors ${
+                  currentStep >= 2 ? 'bg-[#00851B]' : 'bg-[#E1E7E1]'
                 }`}
               />
 
@@ -2398,27 +2456,27 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                   }
                 }}
                 disabled={files.length === 0 || navigatingTargetStep !== null}
-                className={`flex items-center gap-1.5 font-bold cursor-pointer touch-manipulation active:scale-95 transition-transform ${
+                className={`min-h-[44px] px-1 flex items-center gap-1.5 font-bold cursor-pointer touch-manipulation active:scale-95 transition-transform ${
                   files.length === 0 ? 'opacity-40 pointer-events-none' : ''
                 }`}
               >
                 <div
                   className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold transition-all ${
                     currentStep > 2
-                      ? 'bg-[#00B32D] text-white'
+                      ? 'bg-[#00851B] text-white'
                       : currentStep === 2
-                      ? 'bg-[#00B32D] text-white ring-2 ring-[#00B32D]/20'
-                      : 'bg-[#F7F8F7] text-[#646B65] border border-[#E1E7E1]'
+                      ? 'bg-[#00851B] text-white ring-2 ring-[#00851B]/20'
+                      : 'bg-[#F7F8F7] text-[#4B554D] border border-[#E1E7E1]'
                   }`}
                 >
-                  {currentStep > 2 ? <Check className="w-3.5 h-3.5" /> : '2'}
+                  {currentStep > 2 ? <Check className="w-3.5 h-3.5" aria-hidden="true" /> : '2'}
                 </div>
-                <span className={currentStep >= 2 ? 'text-[#008F25]' : 'text-[#646B65]'}>Review</span>
+                <span className={currentStep >= 2 ? 'text-[#007017]' : 'text-[#4B554D]'}>Review</span>
               </button>
 
               <div
-                className={`h-0.5 flex-1 mx-3 sm:mx-4 transition-colors ${
-                  currentStep >= 3 ? 'bg-[#00B32D]' : 'bg-[#E1E7E1]'
+                className={`h-0.5 flex-1 mx-2 sm:mx-4 transition-colors ${
+                  currentStep >= 3 ? 'bg-[#00851B]' : 'bg-[#E1E7E1]'
                 }`}
               />
 
@@ -2430,20 +2488,20 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                   void handleProceedToPayment();
                 }}
                 disabled={files.length === 0 || navigatingTargetStep !== null}
-                className={`flex items-center gap-1.5 font-bold cursor-pointer touch-manipulation active:scale-95 transition-transform ${
+                className={`min-h-[44px] px-1 flex items-center gap-1.5 font-bold cursor-pointer touch-manipulation active:scale-95 transition-transform ${
                   files.length === 0 ? 'opacity-40 pointer-events-none' : ''
                 }`}
               >
                 <div
                   className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold transition-all ${
                     currentStep === 3
-                      ? 'bg-[#00B32D] text-white ring-2 ring-[#00B32D]/20'
-                      : 'bg-[#F7F8F7] text-[#646B65] border border-[#E1E7E1]'
+                      ? 'bg-[#00851B] text-white ring-2 ring-[#00851B]/20'
+                      : 'bg-[#F7F8F7] text-[#4B554D] border border-[#E1E7E1]'
                   }`}
                 >
                   3
                 </div>
-                <span className={currentStep === 3 ? 'text-[#008F25]' : 'text-[#646B65]'}>Pay</span>
+                <span className={currentStep === 3 ? 'text-[#007017]' : 'text-[#4B554D]'}>Pay</span>
               </button>
             </div>
           </div>
@@ -2713,45 +2771,49 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                               </div>
 
                               <button
+                                type="button"
                                 onClick={() => removeFile(file.id)}
-                                className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer shrink-0"
+                                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer shrink-0"
                                 title="Delete file"
+                                aria-label={`Delete ${file.fileName}`}
                               >
-                                <Trash2 className="w-4 h-4" />
+                                <Trash2 className="w-4 h-4" aria-hidden="true" />
                               </button>
                             </div>
 
                             {/* Action Bar: Live Preview (Left) & Hide settings / Configure (Right) */}
-                            <div className="px-4 sm:px-5 py-2.5 bg-[#F7F8F7] border-t border-[#E1E7E1] flex items-center justify-between text-xs font-semibold">
+                            <div className="px-4 sm:px-5 py-1 bg-[#F7F8F7] border-t border-[#E1E7E1] flex items-center justify-between gap-2 text-xs font-semibold">
                               <button
                                 type="button"
                                 onClick={() => setPreviewFileId(file.id)}
-                                className="text-[#008F25] hover:text-[#00B32D] flex items-center gap-1.5 cursor-pointer font-bold"
+                                className="min-h-[44px] py-2 text-[#007017] hover:text-[#00851B] flex items-center gap-1.5 cursor-pointer font-bold"
                               >
-                                <Eye className="w-3.5 h-3.5" />
+                                <Eye className="w-4 h-4" aria-hidden="true" />
                                 <span>Live Print Preview</span>
                               </button>
 
                               <button
+                                type="button"
                                 onClick={() => toggleExpand(file.id)}
-                                className="text-[#008F25] hover:text-[#00B32D] flex items-center gap-1 cursor-pointer font-bold"
+                                aria-expanded={isExpanded}
+                                className="min-h-[44px] py-2 text-[#007017] hover:text-[#00851B] flex items-center gap-1 cursor-pointer font-bold"
                               >
                                 <span>{isExpanded ? 'Hide settings' : 'Configure'}</span>
-                                {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                                {isExpanded ? <ChevronUp className="w-4 h-4" aria-hidden="true" /> : <ChevronDown className="w-4 h-4" aria-hidden="true" />}
                               </button>
                             </div>
 
                             {/* Collapsible Print Settings Area */}
                             {isExpanded && (
                               <div className="p-4 sm:p-5 border-t border-[#E1E7E1] space-y-4 bg-white">
-                                <div className="flex items-center justify-between">
+                                <div className="flex items-center justify-between gap-2">
                                   <h4 className="text-xs font-bold text-[#111111]">Print settings</h4>
-                                  <span className="text-[10px] font-semibold text-[#008F25] bg-[#E8F8EC] px-2 py-0.5 rounded-full border border-[#A7F3D0]">
+                                  <span className="text-[11px] font-semibold text-[#007017] bg-[#E8F8EC] px-2 py-0.5 rounded-full border border-[#A7F3D0]">
                                     For this file only
                                   </span>
                                 </div>
 
-                                <div className="grid grid-cols-2 gap-3 sm:gap-4">
+                                <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-3 sm:gap-4">
                                   {(() => {
                                     const isColorSupported = isCombinationValid(file.paperSize || 'A4', 'COLOR', file.sides === 'DOUBLE');
                                     const isDuplexSupported = isCombinationValid(file.paperSize || 'A4', file.color || 'BW', true);
@@ -2874,27 +2936,29 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                                   {/* 4. Copies Counter [-] 1 [+] */}
                                   <div>
                                     <label className="text-xs font-bold text-[#111111] block mb-1.5">Copies</label>
-                                    <div className="flex items-center justify-between p-1 bg-[#F7F8F7] border border-[#E1E7E1] rounded-xl h-10 px-2">
+                                    <div className="flex items-center justify-between p-1 bg-[#F7F8F7] border border-[#E1E7E1] rounded-xl h-12 px-1.5">
                                       <button
                                         type="button"
+                                        aria-label="Decrease copies"
                                         onClick={() =>
                                           updateFileConfig(file.id, { copies: Math.max(1, (file.copies || 1) - 1) })
                                         }
-                                        className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-white hover:bg-[#E1E7E1] active:scale-95 flex items-center justify-center font-bold text-[#111111] cursor-pointer shadow-2xs border border-[#E1E7E1]"
+                                        className="w-10 h-10 rounded-lg bg-white hover:bg-[#E1E7E1] active:scale-95 flex items-center justify-center font-bold text-[#111111] cursor-pointer shadow-2xs border border-[#E1E7E1]"
                                       >
-                                        <Minus className="w-3.5 h-3.5" />
+                                        <Minus className="w-4 h-4" aria-hidden="true" />
                                       </button>
                                       <span className="font-extrabold text-sm font-mono text-[#111111]">
                                         {file.copies || 1}
                                       </span>
                                       <button
                                         type="button"
+                                        aria-label="Increase copies"
                                         onClick={() =>
                                           updateFileConfig(file.id, { copies: (file.copies || 1) + 1 })
                                         }
-                                        className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-white hover:bg-[#E1E7E1] active:scale-95 flex items-center justify-center font-bold text-[#111111] cursor-pointer shadow-2xs border border-[#E1E7E1]"
+                                        className="w-10 h-10 rounded-lg bg-white hover:bg-[#E1E7E1] active:scale-95 flex items-center justify-center font-bold text-[#111111] cursor-pointer shadow-2xs border border-[#E1E7E1]"
                                       >
-                                        <Plus className="w-3.5 h-3.5 text-[#00B32D]" />
+                                        <Plus className="w-4 h-4 text-[#00851B]" aria-hidden="true" />
                                       </button>
                                     </div>
                                   </div>
@@ -2906,10 +2970,10 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                                       <button
                                         type="button"
                                         onClick={() => updateFileConfig(file.id, { orientation: 'PORTRAIT' })}
-                                        className={`py-2 text-[11px] sm:text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                                        className={`min-h-[40px] py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
                                           (file.orientation || 'PORTRAIT') === 'PORTRAIT'
-                                            ? 'bg-[#E8F8EC] text-[#008F25] border border-[#00B32D] shadow-2xs font-extrabold'
-                                            : 'text-[#646B65] hover:text-[#111111]'
+                                            ? 'bg-[#E8F8EC] text-[#007017] border border-[#00851B] shadow-2xs font-extrabold'
+                                            : 'text-[#4B554D] hover:text-[#111111]'
                                         }`}
                                       >
                                         Portrait
@@ -2917,10 +2981,10 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                                       <button
                                         type="button"
                                         onClick={() => updateFileConfig(file.id, { orientation: 'LANDSCAPE' })}
-                                        className={`py-2 text-[11px] sm:text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                                        className={`min-h-[40px] py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
                                           file.orientation === 'LANDSCAPE'
-                                            ? 'bg-[#E8F8EC] text-[#008F25] border border-[#00B32D] shadow-2xs font-extrabold'
-                                            : 'text-[#646B65] hover:text-[#111111]'
+                                            ? 'bg-[#E8F8EC] text-[#007017] border border-[#00851B] shadow-2xs font-extrabold'
+                                            : 'text-[#4B554D] hover:text-[#111111]'
                                         }`}
                                       >
                                         Landscape
@@ -2936,7 +3000,7 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                                       onChange={(e) =>
                                         updateFileConfig(file.id, { pagesPerSheet: Number(e.target.value) as PagesPerSheet })
                                       }
-                                      className="w-full h-10 px-3 bg-[#F7F8F7] hover:bg-[#E1E7E1]/50 border border-[#E1E7E1] rounded-xl text-[11px] sm:text-xs font-bold text-[#111111] focus:outline-none focus:ring-1 focus:ring-[#00B32D] cursor-pointer transition-colors"
+                                      className="w-full h-11 px-3 bg-[#F7F8F7] hover:bg-[#E1E7E1]/50 border border-[#E1E7E1] rounded-xl text-base sm:text-xs font-bold text-[#111111] focus:outline-none focus:ring-2 focus:ring-[#00851B] cursor-pointer transition-colors"
                                     >
                                       <option value={1}>1 page/sheet</option>
                                       <option value={2}>2 pages/sheet (N-up)</option>
@@ -2952,7 +3016,7 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                                       onChange={(e) =>
                                         updateFileConfig(file.id, { scaling: e.target.value as 'fit' | 'actual' | 'fill' })
                                       }
-                                      className="w-full h-10 px-3 bg-[#F7F8F7] hover:bg-[#E1E7E1]/50 border border-[#E1E7E1] rounded-xl text-[11px] sm:text-xs font-bold text-[#111111] focus:outline-none focus:ring-1 focus:ring-[#00B32D] cursor-pointer transition-colors"
+                                      className="w-full h-11 px-3 bg-[#F7F8F7] hover:bg-[#E1E7E1]/50 border border-[#E1E7E1] rounded-xl text-base sm:text-xs font-bold text-[#111111] focus:outline-none focus:ring-2 focus:ring-[#00851B] cursor-pointer transition-colors"
                                     >
                                       <option value="fit">Fit to Page</option>
                                       <option value="actual">Actual Size (100%)</option>
@@ -2968,7 +3032,7 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                                       onChange={(e) =>
                                         updateFileConfig(file.id, { margins: e.target.value as 'default' | 'narrow' | 'none' })
                                       }
-                                      className="w-full h-10 px-3 bg-[#F7F8F7] hover:bg-[#E1E7E1]/50 border border-[#E1E7E1] rounded-xl text-[11px] sm:text-xs font-bold text-[#111111] focus:outline-none focus:ring-1 focus:ring-[#00B32D] cursor-pointer transition-colors"
+                                      className="w-full h-11 px-3 bg-[#F7F8F7] hover:bg-[#E1E7E1]/50 border border-[#E1E7E1] rounded-xl text-base sm:text-xs font-bold text-[#111111] focus:outline-none focus:ring-2 focus:ring-[#00851B] cursor-pointer transition-colors"
                                     >
                                       <option value="default">Default (10 mm)</option>
                                       <option value="narrow">Narrow (5 mm)</option>
@@ -2976,17 +3040,17 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                                     </select>
                                   </div>
 
-                                  {/* 7. Pages to Print (Spans 2 columns) */}
-                                  <div className="col-span-2 pt-1">
+                                  {/* 7. Pages to Print (Spans full width) */}
+                                  <div className="col-span-1 min-[420px]:col-span-2 pt-1">
                                     <label className="text-xs font-bold text-[#111111] block mb-1.5">Pages to print</label>
                                     <div className="grid grid-cols-2 gap-1 p-1 bg-[#F7F8F7] border border-[#E1E7E1] rounded-xl mb-2">
                                       <button
                                         type="button"
                                         onClick={() => updateFileConfig(file.id, { pageSelection: 'ALL' })}
-                                        className={`py-2 text-[11px] sm:text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                                        className={`min-h-[40px] py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
                                           file.pageSelection === 'ALL'
-                                            ? 'bg-[#E8F8EC] text-[#008F25] border border-[#00B32D] shadow-2xs font-extrabold'
-                                            : 'text-[#646B65] hover:text-[#111111]'
+                                            ? 'bg-[#E8F8EC] text-[#007017] border border-[#00851B] shadow-2xs font-extrabold'
+                                            : 'text-[#4B554D] hover:text-[#111111]'
                                         }`}
                                       >
                                         All Pages
@@ -2994,10 +3058,10 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                                       <button
                                         type="button"
                                         onClick={() => updateFileConfig(file.id, { pageSelection: 'CUSTOM' })}
-                                        className={`py-2 text-[11px] sm:text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                                        className={`min-h-[40px] py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
                                           file.pageSelection === 'CUSTOM'
-                                            ? 'bg-[#E8F8EC] text-[#008F25] border border-[#00B32D] shadow-2xs font-extrabold'
-                                            : 'text-[#646B65] hover:text-[#111111]'
+                                            ? 'bg-[#E8F8EC] text-[#007017] border border-[#00851B] shadow-2xs font-extrabold'
+                                            : 'text-[#4B554D] hover:text-[#111111]'
                                         }`}
                                       >
                                         Custom Pages
@@ -3011,9 +3075,9 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                                           placeholder="e.g. 1-3, 5, 8"
                                           value={file.customRange || ''}
                                           onChange={(e) => updateFileConfig(file.id, { customRange: e.target.value })}
-                                          className="w-full h-10 px-3.5 bg-white border border-[#E1E7E1] rounded-xl text-xs font-mono focus:outline-none focus:ring-1 focus:ring-[#00B32D]"
+                                          className="w-full h-11 px-3.5 bg-white border border-[#E1E7E1] rounded-xl text-base sm:text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#00851B]"
                                         />
-                                        <p className="text-[10px] text-[#646B65]">
+                                        <p className="text-xs text-[#4B554D]">
                                           Specify page ranges separated by commas. Live preview updates automatically.
                                         </p>
                                       </div>
@@ -3290,16 +3354,16 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
               className="max-w-md mx-auto space-y-5 etp-page-enter"
             >
               {/* Top Navigation Row with Back Button */}
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={() => goToStepImmediate(2)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#111111] hover:text-black bg-white hover:bg-[#F7F8F7] border border-[#E1E7E1] rounded-xl transition-all active:scale-95 shadow-2xs cursor-pointer touch-manipulation"
+                  className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#111111] hover:text-black bg-white hover:bg-[#F7F8F7] border border-[#E1E7E1] rounded-xl transition-all active:scale-95 shadow-2xs cursor-pointer touch-manipulation"
                 >
-                  <ArrowLeft className="w-3.5 h-3.5 text-[#646B65]" />
+                  <ArrowLeft className="w-3.5 h-3.5 text-[#4B554D]" aria-hidden="true" />
                   <span>Back to Review</span>
                 </button>
-                <span className="text-[10px] font-bold tracking-widest text-[#008F25] uppercase font-mono">
+                <span className="text-[11px] font-bold tracking-widest text-[#007017] uppercase font-mono">
                   STEP 3 OF 3
                 </span>
               </div>
@@ -3352,11 +3416,11 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                   <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
                     {files.map((f, i) => (
                       <div key={f.id || i} className="p-2.5 bg-white rounded-xl border border-[#E1E7E1] space-y-1 text-left">
-                        <div className="flex items-center justify-between font-bold text-[#111111]">
-                          <span className="truncate max-w-[220px]">{f.fileName}</span>
-                          <span className="font-mono">₹{f.totalPrice.toFixed(0)}</span>
+                        <div className="flex items-center justify-between gap-2 font-bold text-[#111111]">
+                          <span className="min-w-0 flex-1 truncate">{f.fileName}</span>
+                          <span className="font-mono shrink-0">₹{f.totalPrice.toFixed(0)}</span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#646B65]">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#4B554D]">
                           <span>{f.estimatedPages} {f.estimatedPages === 1 ? 'Page' : 'Pages'}</span>
                           <span>·</span>
                           <span>{f.color === 'COLOR' ? 'Color' : 'B&W'}</span>
@@ -3371,31 +3435,32 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                     ))}
                   </div>
 
-                  <div className="pt-2 border-t border-[#E1E7E1] space-y-1.5 text-[#646B65] text-left">
+                  <div className="pt-2 border-t border-[#E1E7E1] space-y-1.5 text-[#4B554D] text-left">
                     <div className="flex items-center justify-between">
                       <span>Printing Charges</span>
                       <span className="font-mono font-semibold text-[#111111]">₹{subtotal.toFixed(0)}</span>
                     </div>
                     {minOrderAdjustment > 0 && (
-                      <div className="flex items-center justify-between text-[#646B65]">
+                      <div className="flex items-center justify-between text-[#4B554D]">
                         <span>Minimum Order Adjustment</span>
                         <span className="font-mono font-semibold text-[#111111]">+₹{minOrderAdjustment.toFixed(0)}</span>
                       </div>
                     )}
                     <div className="pt-2 border-t border-[#E1E7E1] flex items-center justify-between font-bold text-[#111111] text-sm">
                       <span>Total Amount</span>
-                      <span className="font-mono text-[#008F25] text-base font-extrabold">₹{grandTotal.toFixed(0)}</span>
+                      <span className="font-mono text-[#007017] text-base font-extrabold">₹{grandTotal.toFixed(0)}</span>
                     </div>
                   </div>
                 </div>
 
                 {/* Optional Mobile Number for SMS Token */}
                 <div className="text-left space-y-1.5">
-                  <label className="text-xs font-bold text-[#111111] flex items-center justify-between">
-                    <span>Mobile Number for SMS Token <span className="text-[10px] text-[#646B65] font-normal">(Optional)</span></span>
-                    <span className="text-[10px] text-[#646B65] font-mono">10 digits</span>
+                  <label htmlFor="customer-sms-phone" className="text-xs font-bold text-[#111111] flex items-center justify-between gap-2">
+                    <span>Mobile Number for SMS Token <span className="text-[11px] text-[#4B554D] font-normal">(Optional)</span></span>
+                    <span className="text-[11px] text-[#4B554D] font-mono shrink-0">10 digits</span>
                   </label>
                   <input
+                    id="customer-sms-phone"
                     type="tel"
                     inputMode="tel"
                     maxLength={10}
@@ -3407,7 +3472,7 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                       setCustomerPhone(e.target.value.replace(/\D/g, ''));
                     }}
                     onBlur={() => setPhoneTouched(true)}
-                    className="w-full h-11 px-3.5 bg-white border border-[#E1E7E1] rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#00B32D] focus:border-[#00B32D]"
+                    className="w-full h-12 px-3.5 bg-white border border-[#E1E7E1] rounded-xl text-base sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#00851B] focus:border-[#00851B]"
                   />
                   {phoneTouched && customerPhone.trim() && !validatePhone(customerPhone, false).isValid && (
                     <p className="text-[11px] text-red-600 font-medium">
@@ -3613,15 +3678,15 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                             placeholder="pay_... or order_... or 10-digit phone"
                             value={recoveryLookupInput}
                             onChange={(e) => setRecoveryLookupInput(e.target.value)}
-                            className="min-w-0 w-full flex-1 h-9 px-3 bg-white border border-[#E1E7E1] rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#00B32D]"
+                            className="min-w-0 w-full flex-1 h-11 px-3 bg-white border border-[#E1E7E1] rounded-xl text-base sm:text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#00851B]"
                           />
                           <button
                             type="button"
                             disabled={isCheckingStatus || isProcessingPayment}
                             onClick={() => handleManualStatusCheck(undefined, recoveryLookupInput)}
-                            className="h-9 px-3.5 bg-[#00B32D] hover:bg-[#008F25] text-white font-bold text-xs rounded-xl shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                            className="h-11 px-4 bg-[#00851B] hover:bg-[#007017] text-white font-bold text-xs rounded-xl shadow-2xs transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
                           >
-                            <RotateCw className={`w-3.5 h-3.5 ${isCheckingStatus ? 'animate-spin' : ''}`} />
+                            <RotateCw className={`w-3.5 h-3.5 ${isCheckingStatus ? 'animate-spin' : ''}`} aria-hidden="true" />
                             <span>Verify & Print</span>
                           </button>
                         </div>

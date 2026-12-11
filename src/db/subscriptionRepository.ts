@@ -1132,22 +1132,32 @@ export class SubscriptionRepository {
     razorpayPaymentId: string;
     razorpaySignature: string;
   }): Promise<SubscriptionRecord> {
+    const isProd = process.env.NODE_ENV === 'production';
     const platformConfig = await getPlatformPaymentConfig();
     const candidateSecrets = [
       process.env.RAZORPAY_KEY_SECRET,
       platformConfig?.keySecret
-    ].filter(Boolean) as string[];
-    if (candidateSecrets.length === 0) candidateSecrets.push('secret');
+    ].filter((s): s is string => typeof s === 'string' && s.trim().length > 0);
 
-    // Verify HMAC-SHA256 signature
+    if (candidateSecrets.length === 0) {
+      if (isProd) {
+        throw new Error('Payment verification is unavailable: Razorpay secret key is not configured.');
+      }
+      candidateSecrets.push('secret');
+    }
+
+    // Verify HMAC-SHA256 signature using constant-time comparison (never permit simulated signature in production)
+    const allowSimulated = !isProd && params.razorpaySignature === 'simulated_valid_sub_signature';
     const isValidSignature =
-      params.razorpaySignature === 'simulated_valid_sub_signature' ||
+      allowSimulated ||
       candidateSecrets.some((secret) => {
         const expectedSignature = crypto
           .createHmac('sha256', secret)
           .update(`${params.razorpayOrderId}|${params.razorpayPaymentId}`)
           .digest('hex');
-        return expectedSignature === params.razorpaySignature;
+        const sigBuf = Buffer.from(String(params.razorpaySignature || ''), 'utf8');
+        const expBuf = Buffer.from(expectedSignature, 'utf8');
+        return sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf);
       });
 
     if (!isValidSignature) {
@@ -1162,32 +1172,39 @@ export class SubscriptionRepository {
       try {
         await client.query('BEGIN');
 
-        // Check payment order
+        // Check payment order and strictly verify shop ownership before activating
         const payRes = await client.query(`
           SELECT * FROM public.subscription_payments
           WHERE razorpay_order_id = $1
           FOR UPDATE
         `, [params.razorpayOrderId]);
 
-        let planId = 'plan_growth'; // default growth
-        let billingPeriod: 'MONTHLY' | 'YEARLY' = 'MONTHLY';
-        let amount = 499.00;
-        let isIntro = false;
-        let renewalPrice = 499.00;
-
-        if (payRes.rowCount && payRes.rows.length > 0) {
-          const pay = payRes.rows[0];
-          // Idempotency: if already processed, commit and return
-          if (pay.status === 'SUCCESS') {
-            await client.query('COMMIT');
-            return this.getShopSubscription(params.shopId);
-          }
-          planId = pay.plan_id;
-          billingPeriod = pay.billing_period;
-          amount = Number(pay.amount);
-          isIntro = Boolean(pay.metadata?.isIntroductory);
-          renewalPrice = Number(pay.metadata?.renewalPrice) || amount;
+        if (!payRes.rowCount || payRes.rows.length === 0) {
+          await client.query('ROLLBACK');
+          const notFoundErr = new Error('Subscription payment order not found.');
+          (notFoundErr as any).statusCode = 404;
+          throw notFoundErr;
         }
+
+        const pay = payRes.rows[0];
+        if (String(pay.shop_id) !== String(params.shopId)) {
+          await client.query('ROLLBACK');
+          const ownershipErr = new Error('Cross-tenant violation: This subscription order does not belong to your shop.');
+          (ownershipErr as any).statusCode = 403;
+          throw ownershipErr;
+        }
+
+        // Idempotency: if already processed for this shop, commit and return
+        if (pay.status === 'SUCCESS') {
+          await client.query('COMMIT');
+          return this.getShopSubscription(params.shopId);
+        }
+
+        const planId = pay.plan_id;
+        const billingPeriod: 'MONTHLY' | 'YEARLY' = pay.billing_period === 'YEARLY' ? 'YEARLY' : 'MONTHLY';
+        const amount = Number(pay.amount);
+        const isIntro = Boolean(pay.metadata?.isIntroductory);
+        const renewalPrice = Number(pay.metadata?.renewalPrice) || amount;
 
         const plan = await this.getPlan(planId);
         const periodInterval = billingPeriod === 'YEARLY' ? '365 days' : '30 days';
