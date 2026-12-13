@@ -1,0 +1,12 @@
+# Cloudflare Pages permanent redirects for legacy SEO URLs
+/qr-print-ordering /qr-code-printing-orders 301
+/print-shop-management /print-shop-management-software 301
+/print-agent /print-agent-software 301
+/blog/how-to-automate-a-xerox-shop-in-india /blog/how-to-digitize-your-xerox-shop-in-2026 301
+/blog/replace-whatsapp-web-with-qr-code-printing /blog/how-qr-code-printing-orders-work 301
+/blog/accept-online-print-orders-with-upi /blog/how-online-payments-improve-print-shop-operations 301
+/blog/multi-printer-routing-bw-and-color-printers /blog/how-to-manage-multiple-printers-in-a-printing-shop 301
+
+# SPA fallback for dynamic routes (/s/:shopSlug, /auth/*, /shop/*, /track-print, etc.)
+# Cloudflare Pages always serves existing prerendered static files in dist/ before applying this rule.
+/* /index.html 200
