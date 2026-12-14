@@ -1,0 +1,102 @@
+# Global Security Headers (Compatible with Razorpay Checkout, Cloudflare R2 Uploads, PDF.js Previews, and Socket.IO/SSE)
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
+  Permissions-Policy: camera=(self), microphone=(), geolocation=(), payment=(self "https://checkout.razorpay.com" "https://api.razorpay.com")
+
+# Prevent stale caching of HTML entry points
+/
+  Cache-Control: public, max-age=0, must-revalidate
+
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+# Immutable long-term caching for Vite hashed static assets
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Keep API & payment responses strictly uncached
+/api/*
+  Cache-Control: no-store, no-cache, must-revalidate, private
+  X-Robots-Tag: noindex, nofollow
+
+/payment
+  Cache-Control: no-store, no-cache, must-revalidate
+  X-Robots-Tag: noindex, nofollow
+
+/payment/*
+  Cache-Control: no-store, no-cache, must-revalidate
+  X-Robots-Tag: noindex, nofollow
+
+/checkout/*
+  Cache-Control: no-store, no-cache, must-revalidate
+  X-Robots-Tag: noindex, nofollow
+
+# Public Crawl & Web App Manifest Files
+/robots.txt
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=3600
+
+/sitemap.xml
+  Content-Type: application/xml; charset=utf-8
+  Cache-Control: public, max-age=3600
+
+/manifest.webmanifest
+  Content-Type: application/manifest+json; charset=utf-8
+  Cache-Control: public, max-age=3600
+
+# Private / Transactional / Authenticated Routes — Prevent Search Indexing
+/admin/*
+  X-Robots-Tag: noindex, nofollow
+
+/etp-ctrl-9x4k7m2p/*
+  X-Robots-Tag: noindex, nofollow
+
+/shop/*
+  X-Robots-Tag: noindex, nofollow
+
+/dashboard/*
+  X-Robots-Tag: noindex, nofollow
+
+/auth/*
+  X-Robots-Tag: noindex, nofollow
+
+/login
+  X-Robots-Tag: noindex, nofollow
+
+/register
+  X-Robots-Tag: noindex, nofollow
+
+/signup
+  X-Robots-Tag: noindex, nofollow
+
+/forgot-password
+  X-Robots-Tag: noindex, nofollow
+
+/reset-password
+  X-Robots-Tag: noindex, nofollow
+
+/agent/*
+  X-Robots-Tag: noindex, nofollow
+
+/customer/*
+  X-Robots-Tag: noindex, nofollow
+
+/track-print
+  X-Robots-Tag: noindex, nofollow
+
+/track/*
+  X-Robots-Tag: noindex, nofollow
+
+/s/*
+  X-Robots-Tag: noindex, nofollow
+
+/print/*
+  X-Robots-Tag: noindex, nofollow
+
+/upload
+  X-Robots-Tag: noindex, nofollow
+
+/configure
+  X-Robots-Tag: noindex, nofollow

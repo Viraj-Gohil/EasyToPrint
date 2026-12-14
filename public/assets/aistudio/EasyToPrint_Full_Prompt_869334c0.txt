@@ -1,0 +1,1035 @@
+Act as a senior full-stack software architect, DevOps engineer
+and production deployment specialist.
+
+You are working on an existing SaaS application named EasyToPrint.
+
+Your task is to restructure the existing project into a clean,
+maintainable, production-ready monorepo architecture and prepare
+the frontend for independent deployment on Cloudflare Pages.
+
+IMPORTANT:
+Inspect the complete existing codebase before making changes.
+Implement the changes directly in the project files.
+Do not only provide recommendations or documentation.
+
+==================================================
+1. PROJECT INFORMATION
+==================================================
+
+Application Name: EasyToPrint
+
+Official Production Domain:
+https://easytoprint.app
+
+Production Backend:
+https://api.easytoprint.app
+
+Production API Base URL:
+https://api.easytoprint.app/api
+
+Production Socket URL:
+https://api.easytoprint.app
+
+Official Razorpay Webhook:
+https://easytoprint.app/api/payment/webhook
+
+EasyToPrint is a smart printing SaaS platform where customers
+scan a shop QR code, upload documents, configure printing,
+complete payment and receive automatically printed documents
+through a Windows desktop print agent.
+
+The application contains:
+
+- Public landing website
+- Customer printing application
+- Shop owner dashboard
+- Super admin panel
+- Node.js backend
+- Windows Electron print agent
+- Payment processing
+- Real-time printer communication
+- Subscription management
+- Document storage
+- Automatic print queue management
+
+==================================================
+2. FINAL INFRASTRUCTURE
+==================================================
+
+Prepare the application for this architecture:
+
+Frontend:
+- Cloudflare Pages
+- React
+- Vite
+- Existing TypeScript or JavaScript configuration
+
+Backend:
+- AWS Lightsail
+- Node.js
+- Express.js
+- PM2
+- Nginx
+
+Database:
+- Supabase PostgreSQL
+
+File Storage:
+- Cloudflare R2
+- S3-compatible API
+- Private bucket
+- Temporary signed URLs
+
+Authentication:
+- Preserve existing JWT authentication
+
+Payment:
+- Razorpay
+
+Real-time Communication:
+- Socket.IO or existing WebSocket implementation
+
+Desktop Application:
+- Electron
+- Windows printer agent
+
+Do not migrate live production data or delete existing
+infrastructure during this restructuring task.
+
+Prepare provider integrations and migration scripts separately.
+Preserve current functionality until new services are configured
+and verified.
+
+==================================================
+3. RESTRUCTURE THE PROJECT
+==================================================
+
+Organize the existing repository into the following structure.
+
+EasyToPrint/
+
+├── frontend/
+│   ├── public/
+│   │   ├── assets/
+│   │   ├── images/
+│   │   ├── icons/
+│   │   ├── favicon.ico
+│   │   ├── robots.txt
+│   │   ├── sitemap.xml
+│   │   └── _headers
+│   │
+│   ├── src/
+│   │   ├── assets/
+│   │   ├── components/
+│   │   │   ├── common/
+│   │   │   ├── ui/
+│   │   │   ├── customer/
+│   │   │   ├── shop/
+│   │   │   └── admin/
+│   │   │
+│   │   ├── pages/
+│   │   │   ├── landing/
+│   │   │   ├── customer/
+│   │   │   ├── shop/
+│   │   │   ├── admin/
+│   │   │   ├── auth/
+│   │   │   └── legal/
+│   │   │
+│   │   ├── layouts/
+│   │   ├── routes/
+│   │   ├── services/
+│   │   │   ├── api.ts
+│   │   │   ├── auth.ts
+│   │   │   ├── socket.ts
+│   │   │   ├── payment.ts
+│   │   │   ├── upload.ts
+│   │   │   └── printer.ts
+│   │   │
+│   │   ├── config/
+│   │   │   └── environment.ts
+│   │   ├── hooks/
+│   │   ├── context/
+│   │   ├── store/
+│   │   ├── utils/
+│   │   ├── types/
+│   │   ├── styles/
+│   │   ├── App.tsx
+│   │   └── main.tsx
+│   │
+│   ├── functions/
+│   │   └── api/
+│   │       └── payment/
+│   │           └── webhook.ts
+│   │
+│   ├── .env.example
+│   ├── .env.development
+│   ├── .env.production
+│   ├── index.html
+│   ├── package.json
+│   ├── package-lock.json
+│   ├── vite.config.ts
+│   └── tsconfig.json
+│
+├── backend/
+│   ├── src/
+│   │   ├── config/
+│   │   ├── controllers/
+│   │   ├── routes/
+│   │   ├── middleware/
+│   │   ├── services/
+│   │   ├── database/
+│   │   ├── repositories/
+│   │   ├── storage/
+│   │   ├── payments/
+│   │   ├── sockets/
+│   │   ├── printers/
+│   │   ├── queues/
+│   │   ├── jobs/
+│   │   ├── validators/
+│   │   ├── utils/
+│   │   ├── types/
+│   │   ├── app.ts
+│   │   └── server.ts
+│   │
+│   ├── migrations/
+│   ├── tests/
+│   ├── .env.example
+│   ├── package.json
+│   ├── package-lock.json
+│   ├── tsconfig.json
+│   └── ecosystem.config.cjs
+│
+├── desktop-agent/
+│   ├── src/
+│   ├── electron/
+│   ├── printers/
+│   ├── services/
+│   ├── assets/
+│   ├── scripts/
+│   ├── package.json
+│   └── package-lock.json
+│
+├── deployment/
+│   ├── cloudflare/
+│   ├── aws/
+│   └── nginx/
+│
+├── docs/
+│   ├── ARCHITECTURE.md
+│   ├── FRONTEND_DEPLOYMENT.md
+│   ├── BACKEND_DEPLOYMENT.md
+│   ├── ENVIRONMENT_VARIABLES.md
+│   └── MIGRATION_GUIDE.md
+│
+├── .gitignore
+└── README.md
+
+Adapt this structure to the actual existing framework.
+
+Do not create unnecessary empty files or duplicate functionality.
+Do not rewrite working features simply to match folder names.
+
+==================================================
+4. FRONTEND AND BACKEND SEPARATION
+==================================================
+
+The frontend and backend must be independently installable,
+buildable and deployable.
+
+Requirements:
+
+- Move all React UI and browser-specific code into frontend/.
+- Move all Express and server-side code into backend/.
+- Move Electron-specific code into desktop-agent/.
+- Maintain independent package.json files.
+- Maintain independent package-lock.json files.
+- Avoid dependencies on root-level node_modules.
+- Avoid imports outside the frontend deployment root.
+- Update all relative imports and path aliases.
+- Resolve all broken imports after moving files.
+- Preserve existing component functionality.
+- Preserve existing API contracts.
+- Preserve existing authentication behavior.
+- Preserve existing application routes where possible.
+- Preserve existing database schema and business logic.
+
+The frontend must build successfully without installing
+backend or Electron dependencies.
+
+The backend must start independently without requiring
+the frontend development server.
+
+Do not introduce npm workspaces unless necessary for the
+existing repository architecture and deployment compatibility.
+
+==================================================
+5. UPDATE OFFICIAL DOMAIN
+==================================================
+
+The new official domain is:
+
+https://easytoprint.app
+
+Replace old configurable production references such as:
+
+- easytoprint.devpixel.space
+- Previous Appwrite deployment URLs
+- Previous Render backend URLs
+- Previous Vercel deployment URLs
+- Previous temporary production URLs
+- Hardcoded localhost production references
+
+Use centralized environment-based configuration.
+
+Update:
+
+- Frontend API requests
+- Axios configuration
+- Fetch requests
+- Socket.IO connections
+- Authentication redirects
+- Password reset URLs
+- Email verification URLs
+- Payment callback URLs
+- Payment webhook configuration
+- Shop QR code generation
+- Customer printing URLs
+- Invoice links
+- Subscription links
+- Desktop agent server configuration
+- SEO canonical URLs
+- Open Graph metadata
+- Sitemap
+- Robots.txt
+- Allowed origins
+- Cookie configuration
+- PWA configuration and manifest if present
+- CORS configuration
+
+Preserve local development URLs in development configuration.
+
+Do not blindly replace unrelated third-party URLs,
+historical transaction records or stored customer data.
+
+Maintain backward compatibility for previously printed QR
+codes by documenting and preparing redirects from the old
+domain to the new domain.
+
+==================================================
+6. FRONTEND ROUTING
+==================================================
+
+Use one Cloudflare Pages project for the complete frontend.
+
+Production URL structure:
+
+Landing Page:
+https://easytoprint.app
+
+Customer Printing:
+https://easytoprint.app/print/:shopId
+
+Upload:
+https://easytoprint.app/upload
+
+Print Configuration:
+https://easytoprint.app/configure
+
+Payment:
+https://easytoprint.app/payment
+
+Order Tracking:
+https://easytoprint.app/track/:jobId
+
+Shop Login:
+https://easytoprint.app/shop/login
+
+Shop Dashboard:
+https://easytoprint.app/shop/dashboard
+
+Shop Print Queue:
+https://easytoprint.app/shop/queue
+
+Shop Printers:
+https://easytoprint.app/shop/printers
+
+Shop Transactions:
+https://easytoprint.app/shop/transactions
+
+Shop Settings:
+https://easytoprint.app/shop/settings
+
+Admin Login:
+https://easytoprint.app/admin/login
+
+Admin Dashboard:
+https://easytoprint.app/admin/dashboard
+
+Privacy Policy:
+https://easytoprint.app/privacy-policy
+
+Terms and Conditions:
+https://easytoprint.app/terms-and-conditions
+
+Preserve existing routes through aliases or redirects
+when required.
+
+Implement:
+
+- Public routes
+- Protected routes
+- Shop-only routes
+- Admin-only routes
+- Authentication loading state
+- Session restoration
+- Unauthorized access handling
+- Application-level 404 handling
+- Lazy loading for major dashboards
+- Route-based code splitting
+
+Enforce authorization on the backend as well.
+
+Ensure direct URL access and browser refresh work correctly
+on Cloudflare Pages.
+
+Use Cloudflare Pages SPA fallback behavior appropriately.
+
+Do not add redirect rules that interfere with API endpoints
+or payment webhook requests.
+
+==================================================
+7. FRONTEND ENVIRONMENT VARIABLES
+==================================================
+
+Create frontend/.env.production:
+
+VITE_APP_NAME=EasyToPrint
+VITE_APP_URL=https://easytoprint.app
+VITE_API_URL=https://api.easytoprint.app/api
+VITE_SOCKET_URL=https://api.easytoprint.app
+VITE_APP_ENV=production
+
+Create frontend/.env.development:
+
+VITE_APP_NAME=EasyToPrint
+VITE_APP_URL=http://localhost:5173
+VITE_API_URL=http://localhost:5000/api
+VITE_SOCKET_URL=http://localhost:5000
+VITE_APP_ENV=development
+
+Create a centralized environment configuration module.
+
+Use import.meta.env for Vite environment variables.
+
+Validate required configuration during build or startup.
+
+Remove scattered hardcoded API base URLs.
+
+Never expose these values in frontend code:
+
+- DATABASE_URL
+- Database password
+- Supabase service role key
+- Cloudflare R2 access credentials
+- Razorpay key secret
+- Razorpay webhook secret
+- JWT secret
+- SMTP password
+- AWS credentials
+- Desktop agent authentication tokens
+
+All VITE_ environment variables are considered public.
+
+==================================================
+8. BACKEND ENVIRONMENT CONFIGURATION
+==================================================
+
+Create backend/.env.example with empty secret placeholders.
+
+NODE_ENV=production
+PORT=5000
+
+APP_URL=https://easytoprint.app
+FRONTEND_URL=https://easytoprint.app
+API_URL=https://api.easytoprint.app
+ALLOWED_ORIGINS=https://easytoprint.app
+
+DATABASE_URL=
+
+SUPABASE_URL=
+SUPABASE_SERVICE_ROLE_KEY=
+
+JWT_SECRET=
+JWT_REFRESH_SECRET=
+
+R2_ACCOUNT_ID=
+R2_ACCESS_KEY_ID=
+R2_SECRET_ACCESS_KEY=
+R2_BUCKET_NAME=easytoprint-files
+R2_ENDPOINT=
+
+RAZORPAY_KEY_ID=
+RAZORPAY_KEY_SECRET=
+RAZORPAY_WEBHOOK_SECRET=
+
+RAZORPAY_WEBHOOK_URL=https://easytoprint.app/api/payment/webhook
+
+SMTP_HOST=
+SMTP_PORT=
+SMTP_USER=
+SMTP_PASSWORD=
+
+TZ=Asia/Kolkata
+
+Preserve any additional environment variables required by
+the existing application.
+
+Do not create fake credentials.
+
+Do not commit real production secrets.
+
+==================================================
+9. CLOUDFLARE PAGES DEPLOYMENT
+==================================================
+
+Prepare the frontend for Cloudflare Pages Git deployment.
+
+Cloudflare configuration:
+
+Project Name:
+easytoprint
+
+Production Branch:
+main
+
+Root Directory:
+frontend
+
+Framework:
+React + Vite
+
+Build Command:
+npm run build
+
+Build Output Directory:
+dist
+
+Node Version:
+22
+
+Package Manager:
+npm
+
+Requirements:
+
+- The frontend must compile into a standalone dist folder.
+- Fix all Vite production build errors.
+- Ensure all CSS and assets load properly.
+- Ensure production routes work after refreshing.
+- Ensure dashboard routes work through direct access.
+- Ensure correct asset paths.
+- Ensure PDF preview functionality works in production.
+- Ensure PDF.js worker assets load correctly.
+- Preserve fonts, logos, images and icons.
+- Configure cache headers for hashed static assets.
+- Prevent stale caching of index.html.
+- Keep API and payment responses uncached.
+- Configure appropriate security headers.
+- Ensure security headers are compatible with Razorpay,
+  R2 uploads, PDF previews and Socket.IO.
+
+Configure Pages Functions only for required server-side
+proxy routes.
+
+Do not deploy the Express backend inside Cloudflare Pages.
+
+Do not require PM2, Electron or backend dependencies during
+the Cloudflare frontend build.
+
+==================================================
+10. FIX CURRENT NPM DEPLOYMENT ERROR
+==================================================
+
+The current Cloudflare deployment fails with npm EUSAGE.
+
+Error:
+
+npm ci can only install packages when package.json and
+package-lock.json are in sync.
+
+Missing packages include:
+
+- @types/d3
+- @types/node-cron
+- d3
+- node-cron
+- pdf-lib
+- Multiple transitive dependencies
+
+Fix this permanently.
+
+Requirements:
+
+- Inspect existing dependency usage.
+- Move dependencies to their correct application.
+- Keep node-cron in the backend if used for server jobs.
+- Keep d3 in the frontend if used for dashboard charts.
+- Keep pdf-lib wherever it is actually required.
+- Place TypeScript declaration packages in devDependencies
+  where appropriate.
+- Remove unused dependencies only after verifying usage.
+- Synchronize each package.json and package-lock.json.
+- Generate valid npm lockfiles using npm install.
+- Do not manually fabricate lockfile entries.
+- Do not use --force.
+- Do not bypass npm ci.
+- Do not hide dependency conflicts.
+- Ensure compatibility with Node.js 22 and npm 10.
+
+Run and verify:
+
+cd frontend
+npm install
+npm ci
+npm run build
+
+Then independently verify:
+
+cd ../backend
+npm install
+npm ci
+
+Run backend build and tests according to its scripts.
+
+Verify desktop-agent dependencies separately in a compatible
+environment.
+
+Include updated package-lock.json files in version control.
+
+==================================================
+11. CENTRALIZED API COMMUNICATION
+==================================================
+
+Create a centralized frontend API client.
+
+All production backend requests must use:
+
+https://api.easytoprint.app/api
+
+Implement:
+
+- Centralized API base URL
+- Existing authentication token handling
+- Consistent error handling
+- Request timeout handling
+- Unauthorized session handling
+- Loading states
+- Network failure handling
+- Safe retry logic for appropriate requests
+- Request cancellation where required
+
+Do not automatically retry payment creation, payment
+verification or print submission without idempotency protection.
+
+Avoid making direct database queries from the frontend
+when the operation requires backend authorization.
+
+Configure backend CORS for:
+
+https://easytoprint.app
+
+Allow local development origins only in development.
+
+Preserve existing authentication functionality.
+
+==================================================
+12. CLOUDFLARE R2 FILE STORAGE
+==================================================
+
+Prepare a dedicated backend storage service for Cloudflare R2.
+
+Use:
+
+- @aws-sdk/client-s3
+- @aws-sdk/s3-request-presigner
+
+Storage bucket:
+
+easytoprint-files
+
+Suggested object key structure:
+
+shops/{shopId}/jobs/{jobId}/{uuid}.pdf
+
+shops/{shopId}/jobs/{jobId}/{uuid}.jpg
+
+shops/{shopId}/jobs/{jobId}/{uuid}.png
+
+Never expose permanent public document URLs.
+
+Implement or prepare:
+
+- Private bucket access
+- Signed upload URLs
+- Signed download URLs
+- Five-minute URL expiry
+- Secure random filenames
+- File type validation
+- File size validation
+- Server-side upload completion verification
+- Database metadata storage
+- Authorized printer downloads
+- Expired upload cleanup
+- Completed document cleanup
+- Failed upload cleanup
+- R2 bucket CORS configuration documentation
+
+Keep the existing supported formats:
+
+PDF, JPG, JPEG and PNG.
+
+Store object keys in the database instead of temporary URLs.
+
+Prevent one shop from accessing another shop's documents.
+
+Never delete files belonging to active, paid, pending,
+printing or retryable print jobs.
+
+Keep existing storage integration functional during migration.
+
+==================================================
+13. SUPABASE DATABASE
+==================================================
+
+Prepare the backend to use Supabase PostgreSQL.
+
+Preserve:
+
+- Existing table names where possible
+- User accounts
+- Shop accounts
+- Admin accounts
+- Printer records
+- Device registrations
+- Print jobs
+- Payment transactions
+- Subscription records
+- Invoice records
+- Settings
+- Relationships
+- Indexes
+- Business logic
+
+Use appropriate PostgreSQL connection pooling.
+
+Do not expose privileged database credentials to the frontend.
+
+Prepare a migration guide from the current PostgreSQL provider
+to Supabase.
+
+Do not execute destructive migrations or delete existing data.
+
+Do not introduce a second source of truth for payment or
+print job records.
+
+==================================================
+14. RAZORPAY WEBHOOK
+==================================================
+
+The single official production webhook URL must be:
+
+https://easytoprint.app/api/payment/webhook
+
+Create or configure:
+
+frontend/functions/api/payment/webhook.ts
+
+The Cloudflare Pages Function must forward the incoming
+webhook request to:
+
+https://api.easytoprint.app/api/payment/webhook
+
+Requirements:
+
+- Accept POST requests.
+- Preserve the original raw request body.
+- Preserve Razorpay signature headers.
+- Preserve Razorpay event ID when present.
+- Forward only required headers.
+- Use a fixed trusted backend destination.
+- Do not parse or modify the request body before forwarding.
+- Do not expose webhook secrets to the frontend.
+- Return the actual backend response status.
+- Handle upstream failures correctly.
+- Do not cache webhook requests.
+- Prevent proxy loops.
+
+The AWS backend must handle:
+
+- Razorpay signature verification
+- Correct webhook secret selection
+- Duplicate event prevention
+- Payment amount validation
+- Order ID validation
+- Shop ownership validation
+- Idempotent payment updates
+- Duplicate print prevention
+- Durable payment event processing
+
+Preserve the existing separate payment models for customer
+payments and platform subscriptions.
+
+Customer payments must continue using the appropriate shop
+payment configuration.
+
+Platform subscriptions must continue using the central
+platform payment configuration.
+
+Never trust frontend payment success alone.
+
+Document the external Razorpay dashboard URL update required
+during production cutover.
+
+==================================================
+15. WINDOWS DESKTOP PRINT AGENT
+==================================================
+
+Preserve the existing Electron application functionality.
+
+Update the production API endpoint to:
+
+https://api.easytoprint.app/api
+
+Update the production Socket.IO endpoint to:
+
+https://api.easytoprint.app
+
+Preserve:
+
+- Shop ID login
+- Authentication token login
+- Automatic printer discovery
+- Printer capability synchronization
+- Windows print execution
+- Printer online/offline detection
+- Real-time print queue
+- Automatic reconnection
+- Print job recovery
+- Duplicate print prevention
+- Printer load balancing
+- Existing desktop UI
+
+Do not add a server URL input to the login screen.
+
+The production endpoint must be centrally configured.
+
+==================================================
+16. PRESERVE EXISTING DESIGN
+==================================================
+
+Do not redesign the application.
+
+Preserve the official EasyToPrint branding.
+
+Primary Green: #00B32D
+Dark Green: #008F25
+Light Green: #E8F8EC
+Background: #F7F8F7
+White: #FFFFFF
+Primary Text: #111111
+Secondary Text: #646B65
+Border: #E1E7E1
+
+Preserve:
+
+- Existing logo
+- Typography
+- Layouts
+- Animations
+- Responsive behavior
+- Loading indicators
+- Dashboard design
+- Mobile printing experience
+- PDF previews
+- Existing navigation
+- Existing print configuration options
+- Existing customer workflow
+
+Keep the user-facing brand EasyToPrint.
+
+Preserve existing internal PrintFlow identifiers where
+renaming them could break compatibility.
+
+==================================================
+17. SEO AND DOMAIN CONFIGURATION
+==================================================
+
+Update all SEO-related production references to:
+
+https://easytoprint.app
+
+Update:
+
+- Page titles
+- Meta descriptions
+- Canonical URLs
+- Open Graph URLs
+- Twitter metadata
+- Sitemap URLs
+- Robots.txt
+- Structured data
+- Favicon
+- Web manifest
+
+Allow indexing of appropriate public marketing pages.
+
+Prevent indexing of private or sensitive pages such as:
+
+- Admin dashboard
+- Shop dashboard
+- Payment pages
+- Customer uploaded documents
+- Private print job tracking pages
+- Authentication pages where appropriate
+
+Do not rely on robots.txt for access control.
+
+==================================================
+18. ROOT GITIGNORE
+==================================================
+
+Create or update the root .gitignore.
+
+Include:
+
+node_modules/
+dist/
+build/
+coverage/
+.env
+.env.local
+.env.*.local
+backend/.env*
+!backend/.env.example
+*.log
+logs/
+.DS_Store
+.wrangler/
+.dev.vars
+*.pem
+*.key
+
+Preserve safe environment examples.
+
+Never commit:
+
+- Database credentials
+- Payment secrets
+- R2 credentials
+- AWS private keys
+- Customer documents
+- Temporary uploaded files
+- Authentication tokens
+
+Do not ignore package-lock.json files.
+
+==================================================
+19. DOCUMENTATION
+==================================================
+
+Create detailed documentation for:
+
+1. Local development setup.
+2. Frontend installation and startup.
+3. Backend installation and startup.
+4. Windows agent installation.
+5. Cloudflare Pages deployment.
+6. AWS Lightsail deployment.
+7. Supabase configuration.
+8. Cloudflare R2 configuration.
+9. Production environment variables.
+10. Custom domain and DNS configuration.
+11. Razorpay webhook configuration.
+12. Database migration and rollback.
+13. Existing QR code compatibility.
+14. Production testing checklist.
+
+==================================================
+20. FINAL VALIDATION
+==================================================
+
+Before completing the task verify:
+
+- Frontend npm ci passes.
+- Frontend npm run build passes.
+- Backend installs independently.
+- Backend starts independently when configured.
+- All imports resolve.
+- No missing dependencies exist.
+- No frontend environment secrets are exposed.
+- No production localhost references remain.
+- Cloudflare Pages build output is correct.
+- Existing design is preserved.
+- Direct browser refresh works.
+- Customer printing flow is preserved.
+- Shop dashboard works.
+- Admin dashboard works.
+- File upload and preview work.
+- Socket.IO communication works.
+- Existing payment flow remains compatible.
+- Existing Windows agent remains compatible.
+- Old domain references are reviewed.
+- No production data is deleted.
+
+Use mocks or test mode where production credentials
+are unavailable.
+
+Do not claim successful tests that were not executed.
+
+==================================================
+21. IMPLEMENTATION PRIORITY
+==================================================
+
+Phase 1:
+Inspect and restructure the repository.
+
+Phase 2:
+Separate frontend, backend and desktop dependencies.
+
+Phase 3:
+Fix npm lockfiles and build errors.
+
+Phase 4:
+Update all production domain configurations.
+
+Phase 5:
+Prepare Cloudflare Pages deployment.
+
+Phase 6:
+Prepare AWS, Supabase and Cloudflare R2 integration.
+
+Phase 7:
+Run validation and create deployment documentation.
+
+Start implementing immediately.
+
+The highest priority is delivering a working frontend
+that can be independently deployed on Cloudflare Pages.
+
+Do not modify unrelated features.
+Do not remove existing functionality.
+Do not introduce unnecessary frameworks.
+Do not perform destructive database operations.
+Do not make live infrastructure changes automatically.
+
+At completion, provide:
+
+- Final folder structure
+- Files moved
+- Files modified
+- Files created
+- Dependencies corrected
+- Build verification results
+- Remaining manual configuration
+- Exact Cloudflare deployment settings
+- Any unresolved issues

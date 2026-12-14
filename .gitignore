@@ -1,14 +1,44 @@
+# Dependencies
 node_modules/
-build/
+frontend/node_modules/
+backend/node_modules/
+desktop-agent/node_modules/
+
+# Build outputs
 dist/
+build/
 coverage/
-.DS_Store
-*.log
-.env*
-!.env.example
-print-agent/release/
-print-agent/dist/
-print-agent/node_modules/
+frontend/dist/
+backend/dist/
+desktop-agent/dist/
+desktop-agent/release/
 server.js
-bun.lock*
+
+# Environment files & secrets (NEVER commit real secrets)
+.env
+.env.local
+.env.*.local
+frontend/.env.local
+frontend/.env.*.local
+backend/.env*
+!backend/.env.example
+desktop-agent/.env
+desktop-agent/.env.local
+.dev.vars
+
+# Runtime data, uploads & logs
+*.log
+logs/
+backend/logs/
 .data/
+uploads/
+tmp/
+
+# Tooling, OS & Private Keys
+.DS_Store
+.wrangler/
+*.pem
+*.key
+*.p12
+*.pfx
+bun.lock*
