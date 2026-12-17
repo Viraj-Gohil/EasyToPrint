@@ -130,7 +130,7 @@ export interface DiscoveredPrinter {
   name: string;
   displayName: string;
   isDefault: boolean;
-  status: 'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR';
+  status: 'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR' | 'UNKNOWN';
   isOnline: boolean;
   driverName?: string;
   portName?: string;
@@ -229,7 +229,7 @@ export interface PrinterQueueState {
   printerName: string;
   displayName: string;
   isOnline: boolean;
-  status: 'READY' | 'PRINTING' | 'OFFLINE' | 'PAUSED' | 'BUSY' | 'ERROR';
+  status: 'READY' | 'PRINTING' | 'OFFLINE' | 'PAUSED' | 'BUSY' | 'ERROR' | 'UNKNOWN';
   isQueuePaused: boolean;
   physicalDeviceId: string;
   capabilities: {

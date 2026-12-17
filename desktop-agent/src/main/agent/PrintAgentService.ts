@@ -9,6 +9,7 @@ import { JobQueueManager } from '../queue/JobQueueManager.js';
 import { CrashRecoveryManager } from '../recovery/CrashRecoveryManager.js';
 import { logger } from '../logger/AgentLogger.js';
 import { systemHealthManager } from '../health/SystemHealthManager.js';
+import { normalizeAgentServerUrl } from '../../shared/agentDomainConfig.js';
 
 export class PrintAgentService {
   private static instance: PrintAgentService;
@@ -147,10 +148,6 @@ export class PrintAgentService {
 
   public resumePrinterQueue(printerName: string): boolean {
     return this.queueManager.resumePrinterQueue(printerName);
-  }
-
-  public cancelJob(jobId: string): boolean {
-    return this.queueManager.cancelJob(jobId);
   }
 
   public async retryJob(jobId: string): Promise<{ success: boolean; error?: string }> {
@@ -492,6 +489,13 @@ export class PrintAgentService {
         return { success: false, status: 'REVOKED' };
       }
 
+      if (res.authInvalid) {
+        this.revocationReason = res.error || 'Shop token was rejected or revoked by the server.';
+        this.setStatus('UNAUTHORIZED');
+        logger.error('AUTH', `Heartbeat unauthorized (HTTP ${res.httpStatus || 401}): ${this.revocationReason}`);
+        return { success: false, status: 'UNAUTHORIZED' };
+      }
+
       this.setStatus('ERROR');
       logger.warn('NETWORK', `Heartbeat ping failed: ${res.error}`);
       if (this.isTransportNetworkError(res.error) && this.onNetworkFailureListener) {
@@ -525,6 +529,12 @@ export class PrintAgentService {
           await this.handleSessionReplaced(res.error || 'This agent session has been replaced by another device.');
           return { success: false, newJobsCount: 0, error: res.error };
         }
+        if (res.authInvalid) {
+          this.revocationReason = res.error || 'Shop token was rejected or revoked by the server.';
+          this.setStatus('UNAUTHORIZED');
+          logger.error('AUTH', `Job poll unauthorized (HTTP ${res.httpStatus || 401}): ${this.revocationReason}`);
+          return { success: false, newJobsCount: 0, error: this.revocationReason };
+        }
         logger.warn('NETWORK', `Could not fetch the print queue: ${res.error || 'backend request failed'}`);
         if (this.isTransportNetworkError(res.error) && this.onNetworkFailureListener) {
           this.onNetworkFailureListener();
@@ -535,9 +545,19 @@ export class PrintAgentService {
       localVault.recordSuccessfulSync();
       let newCount = 0;
       if (Array.isArray(res.jobs) && res.jobs.length > 0) {
+        const protectedStatuses = new Set([
+          'DOWNLOADING',
+          'PRINTING',
+          'SUBMITTED_TO_SPOOLER',
+          'COMPLETED',
+          'CANCELLED',
+          'AWAITING_RECONCILIATION',
+          'REQUIRES_ATTENTION',
+          'MANUAL_ATTENTION'
+        ]);
         for (const remoteJob of res.jobs) {
           const existing = localVault.getJob(remoteJob.id);
-          if (!existing || existing.printStatus === 'QUEUED') {
+          if (!existing || (!protectedStatuses.has(existing.printStatus) && !existing.spoolSubmittedAt)) {
             this.queueManager.enqueueJob(remoteJob);
             newCount++;
           }
@@ -586,7 +606,11 @@ export class PrintAgentService {
   public async rescanPrinters(forceSync = false): Promise<DiscoveredPrinter[]> {
     this.notifyPrinterScanning(true);
     try {
-      const rawPrinters = await this.printerManager.discoverPrinters(this.mainWindow);
+      const hasCached = this.printerManager.getCachedPrinters().length > 0;
+      const rawPrinters =
+        !forceSync && hasCached
+          ? await this.printerManager.refreshPrinterStatuses()
+          : await this.printerManager.discoverPrinters(this.mainWindow, forceSync);
       const printers = rawPrinters.filter(
         (p) => !PrintSettingsAdapter.isVirtualPrinter(p.name, p.driverName, p.portName)
       );
@@ -857,13 +881,19 @@ export class PrintAgentService {
       }
 
       this.notifyPairProgress('Authenticating shop...');
-      const res = await this.apiClient.pairDevice(pairingData);
+      const normalizedUrl = normalizeAgentServerUrl(pairingData.serverUrl);
+      const currentCfg = localVault.getConfig();
+      const res = await this.apiClient.pairDevice({
+        ...pairingData,
+        serverUrl: normalizedUrl,
+        agentId: currentCfg.agentId || undefined
+      });
       if (!res.success) return { success: false, error: res.error, code: res.code, activeDevice: res.activeDevice };
 
       this.notifyPairProgress('Registering this device...');
       try {
         localVault.saveConfig({
-          serverUrl: pairingData.serverUrl.trim().replace(/\/+$/, ''),
+          serverUrl: normalizedUrl,
           shopId: res.shopId || pairingData.shopId,
           shopSlug: (res.shopId || pairingData.shopId).replace(/^shop_/, '').replace(/_/g, '-'),
           authToken: pairingData.authToken,

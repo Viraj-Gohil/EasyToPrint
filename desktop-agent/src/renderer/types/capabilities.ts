@@ -16,7 +16,7 @@ export interface HardwareCapabilities {
     portName: string;
     connectionType: 'USB' | 'WIFI' | 'LAN' | 'BLUETOOTH' | 'NETWORK_SHARE' | 'UNKNOWN';
     isDefault: boolean;
-    status: 'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR';
+    status: 'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR' | 'UNKNOWN';
     manufacturer?: string;
     model?: string;
   };
@@ -107,7 +107,7 @@ export interface StoredPrinterConfig {
   hardware: HardwareCapabilities;
   owner: OwnerPrinterConfiguration;
   effective: EffectivePrinterCapabilities;
-  status: 'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR';
+  status: 'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR' | 'UNKNOWN';
   version: number;
   lastSyncedAt?: string;
   invalidOwnerSettings?: string[];

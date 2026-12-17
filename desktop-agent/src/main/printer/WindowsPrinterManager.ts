@@ -1,8 +1,7 @@
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import util from 'util';
 import fs from 'fs';
 import path from 'path';
-import os from 'os';
 import { createRequire } from 'module';
 import { DiscoveredPrinter, PrintFileItem, TestPrintResult } from '../../renderer/types/agent.js';
 import { PrintSettingsAdapter } from './PrintSettingsAdapter.js';
@@ -12,14 +11,54 @@ import { getTempSpoolDir } from '../storage/AppPaths.js';
 import { logger } from '../logger/AgentLogger.js';
 
 const require = createRequire(import.meta.url);
-let BrowserWindow: any;
+let appModule: { isPackaged?: boolean } | undefined;
 try {
-  BrowserWindow = require('electron')?.BrowserWindow;
+  appModule = require('electron')?.app;
 } catch {
-  BrowserWindow = undefined;
+  appModule = undefined;
 }
 
-const execAsync = util.promisify(exec);
+const execFileAsync = util.promisify(execFile);
+
+/**
+ * Classifies raw Win32_Printer WMI/CIM status fields into canonical printer status & availability.
+ * Treats unknown WMI idle states (0, 1, 2) without WorkOffline or fatal hardware errors as
+ * `UNKNOWN` (`isOnline: true`) rather than false `ERROR`.
+ */
+export function classifyWin32PrinterStatus(item: {
+  WorkOffline?: unknown;
+  PrinterStatus?: unknown;
+  DetectedErrorState?: unknown;
+}): { status: DiscoveredPrinter['status']; isOnline: boolean } {
+  const statusNum = Number(item.PrinterStatus ?? 0);
+  const errorNum = Number(item.DetectedErrorState ?? 0);
+
+  const isOffline =
+    Boolean(item.WorkOffline) ||
+    statusNum === 6 ||
+    statusNum === 7 ||
+    errorNum === 10;
+
+  const hasDeviceError = [5, 6, 8, 9, 11, 12].includes(errorNum);
+
+  if (isOffline) {
+    return { status: 'OFFLINE', isOnline: false };
+  }
+  if (hasDeviceError) {
+    return { status: 'ERROR', isOnline: false };
+  }
+  if (statusNum === 4) {
+    return { status: 'PRINTING', isOnline: true };
+  }
+  if (statusNum === 5) {
+    return { status: 'BUSY', isOnline: true };
+  }
+  if (statusNum === 3) {
+    return { status: 'READY', isOnline: true };
+  }
+
+  return { status: 'UNKNOWN', isOnline: true };
+}
 
 export class WindowsPrinterManager {
   private static instance: WindowsPrinterManager;
@@ -48,6 +87,24 @@ export class WindowsPrinterManager {
 
   public getDiagnostics() {
     return { ...this.metrics };
+  }
+
+  private async runPowerShellJson(script: string, timeoutMs = 10000): Promise<any[]> {
+    const wrapped = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ${script}`;
+    this.metrics.childProcessCount++;
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', wrapped],
+        { timeout: timeoutMs }
+      );
+      const trimmed = (stdout || '').trim();
+      if (!trimmed) return [];
+      const parsed = JSON.parse(trimmed);
+      return Array.isArray(parsed) ? parsed : [parsed];
+    } finally {
+      this.metrics.childProcessCount = Math.max(0, this.metrics.childProcessCount - 1);
+    }
   }
 
   /**
@@ -84,13 +141,15 @@ export class WindowsPrinterManager {
               }
               const key = ep.name.trim().toLowerCase();
               const cached = existingCacheMap.get(key);
+              const mappedStatus: DiscoveredPrinter['status'] =
+                ep.status === 0 ? 'READY' : ep.status === 1 ? 'BUSY' : 'UNKNOWN';
 
               discoveredByName.set(key, {
                 name: ep.name,
                 displayName: ep.displayName || ep.name,
                 isDefault: ep.isDefault,
-                status: ep.status === 0 ? 'READY' : 'ERROR',
-                isOnline: ep.status === 0,
+                status: mappedStatus,
+                isOnline: ep.status === 0 || ep.status === 1,
                 capabilities: cached?.capabilities || {
                   paperSizes: [],
                   supportsColor: null,
@@ -106,87 +165,77 @@ export class WindowsPrinterManager {
         // 2. PowerShell WMI status & capability query
         if (process.platform === 'win32') {
           try {
-            this.metrics.childProcessCount++;
-            const psCommand = `powershell -NoProfile -Command "Get-CimInstance Win32_Printer | Select-Object Name, DriverName, Default, PrinterStatus, WorkOffline, DetectedErrorState, PortName, PrinterPaperNames, Capabilities, Color | ConvertTo-Json -Depth 3"`;
-            const { stdout } = await execAsync(psCommand, { timeout: 10000 });
-            if (stdout && stdout.trim()) {
-              const parsed = JSON.parse(stdout);
-              const list = Array.isArray(parsed) ? parsed : [parsed];
+            const list = await this.runPowerShellJson(
+              `Get-CimInstance Win32_Printer | Select-Object Name, DriverName, Default, PrinterStatus, WorkOffline, DetectedErrorState, PortName, PrinterPaperNames, Capabilities, Color | ConvertTo-Json -Depth 3`,
+              12000
+            );
 
-              for (const item of list) {
-                const name = item.Name;
-                if (typeof name !== 'string' || !name || !name.trim()) continue;
-                const key = name.trim().toLowerCase();
-                const isVirtual = PrintSettingsAdapter.isVirtualPrinter(name, item.DriverName, item.PortName);
-                if (isVirtual) {
-                  discoveredByName.delete(key);
-                  continue;
-                }
-
-                const isOffline = Boolean(item.WorkOffline) ||
-                  item.PrinterStatus === 6 ||
-                  item.PrinterStatus === 7 ||
-                  item.DetectedErrorState === 10;
-                const hasDeviceError = [4, 5, 8, 9, 11, 12].includes(Number(item.DetectedErrorState));
-                const statusIsKnownOnline = [3, 4, 5].includes(Number(item.PrinterStatus));
-                const isOnline = !isOffline && !hasDeviceError && statusIsKnownOnline;
-
-                const existingEntry = discoveredByName.get(key) || existingCacheMap.get(key);
-                const status: 'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR' = hasDeviceError || (!isOnline && !isOffline)
-                  ? 'ERROR'
-                  : isOffline
-                    ? 'OFFLINE'
-                    : item.PrinterStatus === 4
-                      ? 'PRINTING'
-                      : 'READY';
-
-                // Check capability cache to avoid redundant expensive capability detection passes
-                const cacheKey = `${name}_${item.DriverName || ''}_${item.PortName || ''}`;
-                let hardware = this.capabilityCache.get(cacheKey);
-
-                if (!hardware || forceFull) {
-                  hardware = await printerCapabilityDetector.detectCapabilities(
-                    name,
-                    item.DriverName,
-                    item.PortName
-                  );
-                  this.capabilityCache.set(cacheKey, hardware);
-                }
-
-                const storedConfig = localVault.saveHardwareAndReconcile(name, hardware, status);
-
-                discoveredByName.set(key, {
-                  name,
-                  displayName: existingEntry?.displayName || name,
-                  isDefault: Boolean(item.Default) || Boolean(existingEntry?.isDefault),
-                  status,
-                  isOnline,
-                  driverName: item.DriverName || existingEntry?.driverName,
-                  portName: item.PortName || existingEntry?.portName,
-                  hardwareCapabilities: storedConfig.hardware,
-                  ownerConfiguration: storedConfig.owner,
-                  effectiveCapabilities: storedConfig.effective,
-                  capabilities: {
-                    paperSizes: storedConfig.effective.paperSizes as any,
-                    supportsColor: storedConfig.effective.supportsColor,
-                    supportsDuplex: storedConfig.effective.supportsAutomaticDuplex
-                  }
-                });
+            for (const item of list) {
+              const name = item.Name;
+              if (typeof name !== 'string' || !name || !name.trim()) continue;
+              const key = name.trim().toLowerCase();
+              const isVirtual = PrintSettingsAdapter.isVirtualPrinter(name, item.DriverName, item.PortName);
+              if (isVirtual) {
+                discoveredByName.delete(key);
+                continue;
               }
+
+              const { status, isOnline } = classifyWin32PrinterStatus(item);
+              const existingEntry = discoveredByName.get(key) || existingCacheMap.get(key);
+
+              // Check capability cache to avoid redundant expensive capability detection passes
+              const cacheKey = `${name}_${item.DriverName || ''}_${item.PortName || ''}`;
+              let hardware = this.capabilityCache.get(cacheKey);
+
+              if (!hardware || forceFull) {
+                hardware = await printerCapabilityDetector.detectCapabilities(
+                  name,
+                  item.DriverName,
+                  item.PortName
+                );
+                this.capabilityCache.set(cacheKey, hardware);
+              }
+
+              const storedConfig = localVault.saveHardwareAndReconcile(name, hardware, status);
+
+              discoveredByName.set(key, {
+                name,
+                displayName: existingEntry?.displayName || name,
+                isDefault: Boolean(item.Default) || Boolean(existingEntry?.isDefault),
+                status,
+                isOnline,
+                driverName: item.DriverName || existingEntry?.driverName,
+                portName: item.PortName || existingEntry?.portName,
+                hardwareCapabilities: storedConfig.hardware,
+                ownerConfiguration: storedConfig.owner,
+                effectiveCapabilities: storedConfig.effective,
+                capabilities: {
+                  paperSizes: storedConfig.effective.paperSizes as any,
+                  supportsColor: storedConfig.effective.supportsColor,
+                  supportsDuplex: storedConfig.effective.supportsAutomaticDuplex
+                }
+              });
             }
           } catch (err: any) {
             logger.warn('SPOOLER', 'PowerShell printer query notice', { error: err.message });
-          } finally {
-            this.metrics.childProcessCount = Math.max(0, this.metrics.childProcessCount - 1);
           }
-        } else {
-          // Non-Windows simulation
-          for (const [key, existingEntry] of discoveredByName.entries()) {
-            const hardware = printerCapabilityDetector.generateSimulatedCapabilities(
-              existingEntry.name,
-              existingEntry.driverName,
-              existingEntry.portName
-            );
+        } else if (!appModule?.isPackaged && process.env.NODE_ENV !== 'production') {
+          // Non-Windows fallback (conservative capabilities unless explicitly running tests)
+          const allowSim =
+            process.env.NODE_ENV === 'test' ||
+            process.env.EASYTOPRINT_ALLOW_SIMULATED_PRINTERS === 'true';
+          for (const [, existingEntry] of discoveredByName.entries()) {
+            const hardware = allowSim
+              ? printerCapabilityDetector.generateSimulatedCapabilities(
+                  existingEntry.name,
+                  existingEntry.driverName,
+                  existingEntry.portName
+                )
+              : printerCapabilityDetector.generateConservativeCapabilities(
+                  existingEntry.name,
+                  existingEntry.driverName,
+                  existingEntry.portName
+                );
             const storedConfig = localVault.saveHardwareAndReconcile(existingEntry.name, hardware, existingEntry.status);
             existingEntry.hardwareCapabilities = storedConfig.hardware;
             existingEntry.ownerConfiguration = storedConfig.owner;
@@ -242,23 +291,21 @@ export class WindowsPrinterManager {
 
     if (process.platform === 'win32') {
       try {
-        const psCommand = `powershell -NoProfile -Command "Get-CimInstance Win32_PrinterDriver | Select-Object Name, DriverPath, Environment | ConvertTo-Json -Depth 2"`;
-        const { stdout } = await execAsync(psCommand, { timeout: 8000 });
-        if (stdout && stdout.trim()) {
-          const parsed = JSON.parse(stdout);
-          const rawList = Array.isArray(parsed) ? parsed : [parsed];
-          for (const d of rawList) {
-            if (d && d.Name) {
-              const driverName = String(d.Name).split(',')[0].trim();
-              if (PrintSettingsAdapter.isVirtualPrinter(driverName)) continue;
-              const mfr = printerCapabilityDetector.detectManufacturer(driverName, driverName);
-              driverList.push({
-                name: driverName,
-                environment: d.Environment || 'Windows x64',
-                driverPath: d.DriverPath || '',
-                manufacturer: mfr
-              });
-            }
+        const rawList = await this.runPowerShellJson(
+          `Get-CimInstance Win32_PrinterDriver | Select-Object Name, DriverPath, Environment | ConvertTo-Json -Depth 2`,
+          8000
+        );
+        for (const d of rawList) {
+          if (d && d.Name) {
+            const driverName = String(d.Name).split(',')[0].trim();
+            if (PrintSettingsAdapter.isVirtualPrinter(driverName)) continue;
+            const mfr = printerCapabilityDetector.detectManufacturer(driverName, driverName);
+            driverList.push({
+              name: driverName,
+              environment: d.Environment || 'Windows x64',
+              driverPath: d.DriverPath || '',
+              manufacturer: mfr
+            });
           }
         }
       } catch (err: any) {
@@ -290,14 +337,60 @@ export class WindowsPrinterManager {
   }
 
   /**
-   * Lightweight status poll: checks only online/offline status and queue state without re-running capability detection.
+   * Lightweight status poll: queries Windows WMI printer statuses without re-running full .NET capability discovery.
+   * Falls back to full discovery only when new physical printers are plugged in or removed.
    */
   public async refreshPrinterStatuses(): Promise<DiscoveredPrinter[]> {
     this.metrics.statusPollCount++;
     if (this.cachedPrinters.length === 0) {
       return this.discoverPrinters(null, false);
     }
-    // For lightweight poll, execute quick WMI status check or reuse cache if fresh
+
+    if (process.platform !== 'win32') {
+      return this.cachedPrinters;
+    }
+
+    try {
+      const list = await this.runPowerShellJson(
+        `Get-CimInstance Win32_Printer | Select-Object Name, DriverName, PortName, Default, PrinterStatus, WorkOffline, DetectedErrorState | ConvertTo-Json -Depth 2`,
+        8000
+      );
+
+      const liveByKey = new Map<string, any>();
+      for (const item of list) {
+        if (typeof item?.Name !== 'string' || !item.Name.trim()) continue;
+        if (PrintSettingsAdapter.isVirtualPrinter(item.Name, item.DriverName, item.PortName)) continue;
+        liveByKey.set(item.Name.trim().toLowerCase(), item);
+      }
+
+      const cachedKeys = new Set(this.cachedPrinters.map((p) => p.name.trim().toLowerCase()));
+      let topologyChanged = liveByKey.size !== cachedKeys.size;
+      if (!topologyChanged) {
+        for (const key of liveByKey.keys()) {
+          if (!cachedKeys.has(key)) {
+            topologyChanged = true;
+            break;
+          }
+        }
+      }
+
+      if (topologyChanged) {
+        logger.info('SPOOLER', 'USB/network printer topology change detected during status refresh; running full discovery.');
+        return this.discoverPrinters(null, false);
+      }
+
+      for (const printer of this.cachedPrinters) {
+        const live = liveByKey.get(printer.name.trim().toLowerCase());
+        if (!live) continue;
+        const { status, isOnline } = classifyWin32PrinterStatus(live);
+        printer.status = status;
+        printer.isOnline = isOnline;
+        printer.isDefault = Boolean(live.Default);
+      }
+    } catch (err: any) {
+      logger.warn('SPOOLER', `Lightweight printer status refresh failed: ${err?.message || err}`);
+    }
+
     return this.cachedPrinters;
   }
 
@@ -354,9 +447,26 @@ export class WindowsPrinterManager {
       return { success: false, submitted: false, error: `Printer "${actualPrinterName}" is offline.` };
     }
 
+    // Build owner policy constraints from stored configuration (cannot override physical limits)
+    const storedConfig = localVault.getPrinterConfig(actualPrinterName);
+    const ownerConstraints = storedConfig?.owner
+      ? {
+          enableColor: storedConfig.owner.color?.enableColor,
+          enableDuplex: storedConfig.owner.sides?.enableAutomaticDuplex,
+          enabledPaperSizes: Object.entries(storedConfig.owner.paperSizes || {})
+            .filter(([, enabled]) => Boolean(enabled))
+            .map(([name]) => name)
+        }
+      : undefined;
+
     const effectiveTimeoutMs = Math.max(30000, timeoutMs);
     const { adapterRegistry } = await import('./AdapterRegistry.js');
-    const validation = await adapterRegistry.validateJob(actualPrinterName, file, selectedPrinter.driverName);
+    const validation = await adapterRegistry.validateJob(
+      actualPrinterName,
+      file,
+      selectedPrinter.driverName,
+      ownerConstraints
+    );
     if (!validation.isValid) {
       return { success: false, submitted: false, error: validation.error || 'Job settings violate printer capabilities.' };
     }
@@ -398,7 +508,7 @@ export class WindowsPrinterManager {
     }
 
     const tempDir = getTempSpoolDir();
-    const testDocPath = path.join(tempDir, `printflow_test_${Date.now()}.pdf`);
+    const testDocPath = path.join(tempDir, `easytoprint_test_${Date.now()}.pdf`);
     const testPdf = `%PDF-1.4
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
@@ -425,18 +535,23 @@ startxref
         duplex: false
       };
 
-      const result = await this.spoolJob(testFileItem, testDocPath, printerName);
+      const result = await this.spoolJob(testFileItem, testDocPath, resolvedName);
       setTimeout(() => {
-        try { if (fs.existsSync(testDocPath)) fs.unlinkSync(testDocPath); } catch {}
+        try {
+          if (fs.existsSync(testDocPath)) fs.unlinkSync(testDocPath);
+        } catch {}
       }, 5000);
 
       return {
         success: result.success,
-        printerName,
-        message: result.success ? `Test page sent to ${printerName}.` : (result.error || 'Test failed.')
+        printerName: resolvedName,
+        message: result.success ? `Test page sent to ${resolvedName}.` : result.error || 'Test failed.'
       };
     } catch (err: any) {
-      return { success: false, printerName, message: err.message };
+      try {
+        if (fs.existsSync(testDocPath)) fs.unlinkSync(testDocPath);
+      } catch {}
+      return { success: false, printerName: resolvedName, message: err.message };
     }
   }
 }

@@ -448,7 +448,7 @@ export const DevicePreferencesView: React.FC<DevicePreferencesViewProps> = ({
             </div>
             <div className="space-y-1">
               <h3 className="text-base font-bold text-[#111111] dark:text-white">
-                Disconnect Print Agent?
+                Disconnect EasyToPrint Agent?
               </h3>
               <p className="text-xs text-[#646B65] dark:text-slate-400 leading-relaxed">
                 Disconnecting will stop automatic printing on this PC and release the active device assignment for this shop.

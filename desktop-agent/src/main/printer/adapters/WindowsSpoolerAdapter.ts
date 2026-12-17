@@ -45,13 +45,14 @@ export class WindowsSpoolerAdapter implements IPrinterAdapter {
   public async discover(): Promise<DiscoveredPrinter[]> {
     if (process.platform !== 'win32') return [];
     try {
-      const psCommand = `powershell -NoProfile -Command "Get-CimInstance Win32_Printer | Select-Object Name, DriverName, Default, PrinterStatus, WorkOffline, DetectedErrorState, PortName, PrinterPaperNames, Capabilities, Color | ConvertTo-Json -Depth 3"`;
+      const psCommand = `powershell -NoProfile -NonInteractive -Command "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Printer | Select-Object Name, DriverName, Default, PrinterStatus, WorkOffline, DetectedErrorState, PortName, PrinterPaperNames, Capabilities, Color | ConvertTo-Json -Depth 3"`;
       const { stdout } = await execAsync(psCommand, { timeout: 12000 });
       if (!stdout || !stdout.trim()) return [];
 
       const parsed = JSON.parse(stdout);
       const list = Array.isArray(parsed) ? parsed : [parsed];
       const discovered: DiscoveredPrinter[] = [];
+      const { classifyWin32PrinterStatus } = await import('../WindowsPrinterManager.js');
 
       for (const item of list) {
         const name = item.Name;
@@ -61,21 +62,7 @@ export class WindowsSpoolerAdapter implements IPrinterAdapter {
         const driverName = item.DriverName || '';
         if (!this.canHandle(name, driverName)) continue;
 
-        const isOffline = Boolean(item.WorkOffline) ||
-          item.PrinterStatus === 6 ||
-          item.PrinterStatus === 7 ||
-          item.DetectedErrorState === 10;
-        const hasDeviceError = [4, 5, 8, 9, 11, 12].includes(Number(item.DetectedErrorState));
-        const statusIsKnownOnline = [3, 4, 5].includes(Number(item.PrinterStatus));
-        const isOnline = !isOffline && !hasDeviceError && statusIsKnownOnline;
-
-        const status = hasDeviceError || (!isOnline && !isOffline)
-          ? 'ERROR'
-          : isOffline
-            ? 'OFFLINE'
-            : item.PrinterStatus === 4
-              ? 'PRINTING'
-              : 'READY';
+        const { status, isOnline } = classifyWin32PrinterStatus(item);
 
         const isKnownMonoModel = /(laserjet.*(p100|p110|101|102|1005|1020)|p1007|p1008|p1102|1020|1018|lbp2900|monochrome)/i.test(`${name} ${driverName}`);
         const rawColor = item.Color === true || (Array.isArray(item.Capabilities) && item.Capabilities.includes(2));
@@ -141,7 +128,7 @@ export class WindowsSpoolerAdapter implements IPrinterAdapter {
     };
   }
 
-  public async getStatus(printerName: string): Promise<'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR'> {
+  public async getStatus(printerName: string): Promise<'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR' | 'UNKNOWN'> {
     const discovered = await this.discover();
     const target = discovered.find((p) => p.name.trim().toLowerCase() === printerName.trim().toLowerCase());
     return target ? target.status : 'OFFLINE';

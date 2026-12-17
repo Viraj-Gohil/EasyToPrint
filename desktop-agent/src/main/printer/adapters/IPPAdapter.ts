@@ -77,7 +77,7 @@ export class IPPAdapter implements IPrinterAdapter {
     };
   }
 
-  public async getStatus(printerName: string): Promise<'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR'> {
+  public async getStatus(printerName: string): Promise<'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR' | 'UNKNOWN'> {
     const discovered = await this.discover();
     const target = discovered.find((p) => p.name.trim().toLowerCase() === printerName.trim().toLowerCase());
     return target ? target.status : 'OFFLINE';

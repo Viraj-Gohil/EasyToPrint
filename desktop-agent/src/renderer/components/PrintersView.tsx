@@ -424,16 +424,22 @@ export const PrintersView: React.FC<PrintersViewProps> = ({
                   </div>
                 </div>
 
-                {/* Online / Offline status badge */}
+                {/* Online / Status Unknown / Offline badge */}
                 <span
                   className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                    printer.isOnline
-                      ? 'bg-[#E8F8EC] text-[#008F25] border border-[#BCEAC4]'
-                      : 'bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]'
+                    !printer.isOnline
+                      ? 'bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]'
+                      : printer.status === 'UNKNOWN'
+                        ? 'bg-slate-100 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                        : 'bg-[#E8F8EC] text-[#008F25] border border-[#BCEAC4]'
                   }`}
                 >
-                  <span className={`w-2 h-2 rounded-full ${printer.isOnline ? 'bg-[#00B32D]' : 'bg-[#DC2626]'}`} />
-                  <span>{printer.isOnline ? 'Online' : 'Offline'}</span>
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      !printer.isOnline ? 'bg-[#DC2626]' : printer.status === 'UNKNOWN' ? 'bg-[#E6A000]' : 'bg-[#00B32D]'
+                    }`}
+                  />
+                  <span>{!printer.isOnline ? 'Offline' : printer.status === 'UNKNOWN' ? 'Status Unknown' : 'Online'}</span>
                 </span>
               </div>
 

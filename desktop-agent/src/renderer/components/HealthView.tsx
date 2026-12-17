@@ -39,12 +39,16 @@ export const HealthView: React.FC<HealthViewProps> = ({ onNavigateQueue }) => {
     try {
       const api = window.electronAgentAPI;
       if (!api || !api.getSystemHealth) {
-        setHealthData(getMockHealthReport());
+        setError('System telemetry bridge is unavailable outside the EasyToPrint Desktop runtime.');
         setLoading(false);
         return;
       }
       const data = await api.getSystemHealth();
-      setHealthData(data);
+      if (!data) {
+        setError('System telemetry returned empty metrics.');
+      } else {
+        setHealthData(data);
+      }
     } catch (err: any) {
       setError(err?.message || 'Could not fetch system health metrics.');
     } finally {
@@ -65,12 +69,11 @@ export const HealthView: React.FC<HealthViewProps> = ({ onNavigateQueue }) => {
     setCleanupResult(null);
     try {
       const api = window.electronAgentAPI;
-      if (api && api.runStorageCleanup) {
-        const res = await api.runStorageCleanup();
-        setCleanupResult(res.message);
-      } else {
-        setCleanupResult('Successfully purged expired temporary files and reclaimed 18.4 MB of storage.');
+      if (!api?.runStorageCleanup) {
+        throw new Error('Storage cleanup is unavailable outside the desktop agent.');
       }
+      const res = await api.runStorageCleanup();
+      setCleanupResult(res.message);
       await fetchHealth();
     } catch (err: any) {
       setCleanupResult(err?.message || 'Storage cleanup failed.');
@@ -92,9 +95,31 @@ export const HealthView: React.FC<HealthViewProps> = ({ onNavigateQueue }) => {
     );
   }
 
-  const h = healthData || getMockHealthReport();
+  if (!healthData) {
+    return (
+      <div className="pf-card p-8 border border-[#FECACA] bg-[#FEF2F2] dark:bg-red-950/30 dark:border-red-900 rounded-[10px] space-y-4 font-sans">
+        <div className="flex items-start gap-3 text-[#B91C1C] dark:text-red-300">
+          <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+          <div>
+            <h2 className="text-base font-bold">System Health Telemetry Unavailable</h2>
+            <p className="text-xs mt-1">{error || 'Unable to read live Windows telemetry from the desktop agent.'}</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={fetchHealth}
+          className="secondary-button !min-h-[34px] !text-xs font-semibold cursor-pointer"
+        >
+          <RefreshCw className="w-3.5 h-3.5 text-[#00B32D]" />
+          <span>Retry Telemetry Check</span>
+        </button>
+      </div>
+    );
+  }
+
+  const h = healthData;
   const overall = h.overallStatus || 'HEALTHY';
-  const lastUpdated = h.timestamp ? new Date(h.timestamp).toLocaleTimeString() : 'Just now';
+  const lastUpdated = h.timestamp ? new Date(h.timestamp).toLocaleTimeString() : 'Unknown';
 
   // Filter physical printers (virtual drivers are auto-excluded)
   const allPrinters = h.printers || [];
@@ -199,12 +224,16 @@ export const HealthView: React.FC<HealthViewProps> = ({ onNavigateQueue }) => {
           <div className="pf-card p-4 border border-[#E1E7E1] dark:border-slate-800 bg-white dark:bg-[#131D33] rounded-[10px] shadow-card">
             <div className="flex items-center justify-between">
               <span className="text-[12px] font-bold text-[#111111] dark:text-white truncate">Network</span>
-              <Wifi className="w-4 h-4 text-[#00B32D] shrink-0" />
+              <Wifi className={`w-4 h-4 shrink-0 ${h.network?.internetConnected ? 'text-[#00B32D]' : 'text-[#DC2626]'}`} />
             </div>
             <p className={`text-[13px] font-bold mt-2 flex items-center gap-1.5 ${
               h.network?.internetConnected ? 'text-[#008F25] dark:text-emerald-400' : 'text-[#B91C1C] dark:text-red-400'
             }`}>
-              <CheckCircle2 className="w-3.5 h-3.5 text-[#00B32D]" />
+              {h.network?.internetConnected ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#00B32D]" />
+              ) : (
+                <XCircle className="w-3.5 h-3.5 text-[#DC2626]" />
+              )}
               <span>{h.network?.internetConnected ? 'Connected' : 'Offline'}</span>
             </p>
             <p className="text-[12px] text-[#646B65] dark:text-slate-400 mt-1 truncate">
@@ -219,16 +248,20 @@ export const HealthView: React.FC<HealthViewProps> = ({ onNavigateQueue }) => {
           <div className="pf-card p-4 border border-[#E1E7E1] dark:border-slate-800 bg-white dark:bg-[#131D33] rounded-[10px] shadow-card">
             <div className="flex items-center justify-between">
               <span className="text-[12px] font-bold text-[#111111] dark:text-white truncate">Cloud Backend</span>
-              <Server className="w-4 h-4 text-[#00B32D] shrink-0" />
+              <Server className={`w-4 h-4 shrink-0 ${h.network?.backendReachable ? 'text-[#00B32D]' : 'text-[#DC2626]'}`} />
             </div>
             <p className={`text-[13px] font-bold mt-2 flex items-center gap-1.5 ${
               h.network?.backendReachable ? 'text-[#008F25] dark:text-emerald-400' : 'text-[#B91C1C] dark:text-red-400'
             }`}>
-              <CheckCircle2 className="w-3.5 h-3.5 text-[#00B32D]" />
+              {h.network?.backendReachable ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-[#00B32D]" />
+              ) : (
+                <XCircle className="w-3.5 h-3.5 text-[#DC2626]" />
+              )}
               <span>{h.network?.backendReachable ? 'Reachable' : 'Unreachable'}</span>
             </p>
             <p className="text-[12px] text-[#646B65] dark:text-slate-400 mt-1 truncate font-mono">
-              Latency: {h.network?.apiResponseTimeMs || 35} ms
+              Latency: {h.network?.apiResponseTimeMs != null ? `${h.network.apiResponseTimeMs} ms` : 'Unavailable'}
             </p>
             <span className="text-[11px] text-[#848D86] block mt-1 font-mono">
               Sync: {lastUpdated}
@@ -446,33 +479,45 @@ export const HealthView: React.FC<HealthViewProps> = ({ onNavigateQueue }) => {
               <Wifi className="w-4 h-4 text-[#00B32D]" />
               <h3 className="text-[16px] font-bold text-[#111111] dark:text-white">Network & Cloud Connectivity</h3>
             </div>
-            <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-md bg-[#E8F8EC] text-[#008F25] border border-[#BCEAC4]">
-              Connected
+            <span className={`text-[11px] font-mono font-bold px-2 py-0.5 rounded-md border ${
+              h.network?.backendReachable
+                ? 'bg-[#E8F8EC] text-[#008F25] border-[#BCEAC4]'
+                : 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]'
+            }`}>
+              {h.network?.backendReachable ? 'Connected' : 'Disconnected'}
             </span>
           </div>
 
           <div className="space-y-2.5 text-xs">
             <div className="flex items-center justify-between p-3 rounded-lg bg-[#F0F4F1] dark:bg-slate-900 border border-[#E1E7E1] dark:border-slate-800">
               <span className="text-[#646B65] dark:text-slate-300 font-medium">Cloud Backend Reachability</span>
-              <span className="font-bold text-[#008F25] dark:text-emerald-400 flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5 text-[#00B32D]" />
-                Reachable
+              <span className={`font-bold flex items-center gap-1 ${
+                h.network?.backendReachable ? 'text-[#008F25] dark:text-emerald-400' : 'text-[#B91C1C] dark:text-red-400'
+              }`}>
+                {h.network?.backendReachable ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[#00B32D]" />
+                ) : (
+                  <XCircle className="w-3.5 h-3.5 text-[#DC2626]" />
+                )}
+                {h.network?.backendReachable ? 'Reachable' : 'Unreachable'}
               </span>
             </div>
             <div className="flex items-center justify-between p-3 rounded-lg bg-[#F0F4F1] dark:bg-slate-900 border border-[#E1E7E1] dark:border-slate-800">
               <span className="text-[#646B65] dark:text-slate-300 font-medium">API Response Latency</span>
-              <span className="font-mono font-bold text-[#111111] dark:text-white">{h.network?.apiResponseTimeMs || 38} ms</span>
+              <span className="font-mono font-bold text-[#111111] dark:text-white">
+                {h.network?.apiResponseTimeMs != null ? `${h.network.apiResponseTimeMs} ms` : 'Unavailable'}
+              </span>
             </div>
             <div className="flex items-center justify-between p-3 rounded-lg bg-[#F0F4F1] dark:bg-slate-900 border border-[#E1E7E1] dark:border-slate-800">
               <span className="text-[#646B65] dark:text-slate-300 font-medium">Last Successful Sync</span>
               <span className="font-mono text-[#111111] dark:text-slate-300">
-                {h.network?.lastSuccessfulSync ? new Date(h.network.lastSuccessfulSync).toLocaleTimeString() : 'Just now'}
+                {h.network?.lastSuccessfulSync ? new Date(h.network.lastSuccessfulSync).toLocaleTimeString() : 'Never'}
               </span>
             </div>
             <div className="flex items-center justify-between p-3 rounded-lg bg-[#F0F4F1] dark:bg-slate-900 border border-[#E1E7E1] dark:border-slate-800">
-              <span className="text-[#646B65] dark:text-slate-300 font-medium">Connection Mode</span>
+              <span className="text-[#646B65] dark:text-slate-300 font-medium">Transport Mode</span>
               <span className="font-semibold text-[#111111] dark:text-slate-300">
-                Event Stream (WebSocket)
+                {h.network?.wsConnected ? 'Live Polling + WebSocket' : 'HTTPS Polling Fallback'}
               </span>
             </div>
           </div>
@@ -646,22 +691,3 @@ export const HealthView: React.FC<HealthViewProps> = ({ onNavigateQueue }) => {
   );
 };
 
-function getMockHealthReport() {
-  return {
-    timestamp: new Date().toISOString(),
-    overallStatus: 'HEALTHY',
-    cpu: { model: 'Intel(R) Core(TM) i7-12700H', cores: 14, usagePercent: 24.5, loadAvg: [1.2, 1.4, 1.3] },
-    ram: { totalBytes: 17179869184, usedBytes: 8589934592, freeBytes: 8589934592, usagePercent: 50.0 },
-    disk: { totalBytes: 500107862016, usedBytes: 200043144806, freeBytes: 300064717210, usagePercent: 40.0, spoolDirSizeMb: 14.2, tempDirSizeMb: 8.5, sqliteDbSizeMb: 2.1 },
-    os: { platform: 'win32', release: '10.0.22631', arch: 'x64', hostname: 'COUNTER-PC-01', uptimeSeconds: 142300 },
-    agent: { running: true, uptimeSeconds: 12400, electronVersion: '33.2.1', nodeVersion: '20.12.0', processMemoryMb: 84.5, processCpuPercent: 1.2, errorCount: 0, lastSuccessfulSync: new Date().toISOString(), wsConnected: true },
-    spooler: { running: true, serviceName: 'Spooler', statusMessage: 'Windows Print Spooler service is running normally.', recentErrors: [] },
-    printers: [
-      { name: 'HP LaserJet Pro M404dn', status: 'Ready', isOnline: true, driverName: 'HP Universal Printing PCL 6', portName: 'USB001' },
-      { name: 'Canon imageRUNNER 2525', status: 'Ready', isOnline: true, driverName: 'Canon iR-ADV UFR II', portName: '192.168.1.50' }
-    ],
-    queue: { pendingJobs: 0, activeJobs: 0, failedJobs: 0, stuckJobs: 0, oldTempFilesCount: 0 },
-    network: { internetConnected: true, backendReachable: true, wsConnected: true, lastSuccessfulSync: new Date().toISOString(), apiResponseTimeMs: 38, connectionFailures: 0 },
-    alerts: []
-  };
-}

@@ -1,12 +1,48 @@
 import fs from 'fs';
 import path from 'path';
-import os from 'os';
 import crypto from 'crypto';
 import { AgentConfig, DiscoveredPrinter, PrintJobItem, PlanEntitlements } from '../../renderer/types/agent.js';
-import { M2MCrypto } from '../security/M2MCrypto.js';
+import { M2MCrypto, getAgentUserAgent } from '../security/M2MCrypto.js';
 import { getTempSpoolDir } from '../storage/AppPaths.js';
 import { logger } from '../logger/AgentLogger.js';
 import { normalizeAgentServerUrl } from '../../shared/agentDomainConfig.js';
+
+const MAX_DOCUMENT_BYTES = 100 * 1024 * 1024;
+const TIMEOUT_DEFAULT_MS = 12_000;
+const TIMEOUT_HEARTBEAT_MS = 10_000;
+const TIMEOUT_MUTATION_MS = 15_000;
+const TIMEOUT_DOWNLOAD_MS = 60_000;
+
+function detectMagicFormat(header: Buffer): 'pdf' | 'png' | 'jpeg' | 'webp' | null {
+  if (header.length >= 5 && header.subarray(0, 5).equals(Buffer.from('%PDF-'))) {
+    return 'pdf';
+  }
+  if (
+    header.length >= 8 &&
+    header.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  ) {
+    return 'png';
+  }
+  if (header.length >= 3 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
+    return 'jpeg';
+  }
+  if (
+    header.length >= 12 &&
+    header.toString('ascii', 0, 4) === 'RIFF' &&
+    header.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return 'webp';
+  }
+  return null;
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status === 502 || status === 503 || status === 504;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export class ApiClient {
   private config: AgentConfig;
@@ -35,6 +71,54 @@ export class ApiClient {
     });
   }
 
+  private async fetchWithTimeout(
+    input: string | URL,
+    init: RequestInit,
+    timeoutMs: number
+  ): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    try {
+      return await fetch(input, {
+        ...init,
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async fetchWithRetry(
+    input: string | URL,
+    init: RequestInit,
+    timeoutMs: number,
+    maxRetries = 2
+  ): Promise<Response> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const res = await this.fetchWithTimeout(input, init, timeoutMs);
+        if (!isRetryableStatus(res.status) || attempt === maxRetries) {
+          return res;
+        }
+        try {
+          await res.body?.cancel();
+        } catch {}
+      } catch (err) {
+        lastError = err;
+        if (attempt === maxRetries) {
+          throw err;
+        }
+      }
+      const backoff = 350 * Math.pow(2, attempt) + Math.floor(Math.random() * 150);
+      await sleep(backoff);
+    }
+    throw lastError instanceof Error ? lastError : new Error('Request failed after retries.');
+  }
+
   /**
    * Pairs the agent device with the shop cloud backend
    */
@@ -43,6 +127,7 @@ export class ApiClient {
     shopId: string;
     authToken: string;
     deviceName?: string;
+    agentId?: string;
   }): Promise<{ success: boolean; agentId?: string; shopId?: string; error?: string; code?: string; activeDevice?: any }> {
     let backendUrl: URL;
     try {
@@ -64,18 +149,27 @@ export class ApiClient {
     logger.info('AUTH', `Initiating device pairing at ${url}...`);
 
     try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'User-Agent': 'EasyToPrint-Agent-Win64/v1.4.2'
+      const payload: Record<string, unknown> = {
+        shopId: pairingData.shopId,
+        authToken: pairingData.authToken,
+        deviceName: pairingData.deviceName || this.config.deviceName
+      };
+      if (pairingData.agentId) {
+        payload.agentId = pairingData.agentId;
+      }
+
+      const response = await this.fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': getAgentUserAgent()
+          },
+          body: JSON.stringify(payload)
         },
-        body: JSON.stringify({
-          shopId: pairingData.shopId,
-          authToken: pairingData.authToken,
-          deviceName: pairingData.deviceName || this.config.deviceName
-        })
-      });
+        TIMEOUT_MUTATION_MS
+      );
 
       const data = (await response.json().catch(() => ({}))) as {
         success?: boolean;
@@ -100,8 +194,8 @@ export class ApiClient {
       logger.info('AUTH', `Successfully paired with shop ${data.shopId} as device ${data.agentId}`);
       return { success: true, agentId: data.agentId, shopId: data.shopId };
     } catch (err: any) {
-      logger.error('AUTH', `Network error during pairing: ${err.message}`);
-      return { success: false, error: `Connection failed: ${err.message}` };
+      logger.error('AUTH', `Network error during pairing: ${err?.message || err}`);
+      return { success: false, error: `Connection failed: ${err?.message || 'Network timeout'}` };
     }
   }
 
@@ -111,14 +205,18 @@ export class ApiClient {
   public async disconnectDevice(): Promise<{ success: boolean; error?: string }> {
     const url = `${this.getBaseUrl()}/api/agent/disconnect`;
     try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: this.getHeaders()
-      });
+      const response = await this.fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: this.getHeaders()
+        },
+        8_000
+      );
       const data = (await response.json().catch(() => ({}))) as { success?: boolean; error?: string };
       return { success: response.ok && Boolean(data.success), error: data.error };
     } catch (err: any) {
-      return { success: false, error: err.message };
+      return { success: false, error: err?.message || 'Disconnect timed out' };
     }
   }
 
@@ -128,9 +226,11 @@ export class ApiClient {
   public async sendHeartbeat(metricsPayload?: any): Promise<{
     success: boolean;
     status?: string;
+    httpStatus?: number;
     error?: string;
     code?: string;
     sessionReplaced?: boolean;
+    authInvalid?: boolean;
   }> {
     const url = `${this.getBaseUrl()}/api/agent/heartbeat`;
 
@@ -149,7 +249,7 @@ export class ApiClient {
         options.body = JSON.stringify(metricsPayload);
       }
 
-      const response = await fetch(url, options);
+      const response = await this.fetchWithTimeout(url, options, TIMEOUT_HEARTBEAT_MS);
 
       const data = (await response.json().catch(() => ({}))) as {
         success?: boolean;
@@ -159,38 +259,53 @@ export class ApiClient {
       };
 
       if (!response.ok || !data.success) {
+        const sessionReplaced =
+          data.code === 'SESSION_REPLACED' || Boolean(data.error?.includes('replaced by another device'));
+        const authInvalid =
+          response.status === 401 ||
+          (response.status === 403 &&
+            ['INVALID_AGENT_TOKEN', 'UNAUTHORIZED', 'REVOKED', 'SESSION_REPLACED', 'MISSING_CREDENTIALS'].includes(
+              String(data.code || '')
+            ));
+
         return {
           success: false,
+          httpStatus: response.status,
           code: data.code,
-          sessionReplaced: data.code === 'SESSION_REPLACED' || data.error?.includes('replaced by another device'),
+          sessionReplaced,
+          authInvalid,
           error: data.error || `HTTP ${response.status}`
         };
       }
 
-      return { success: Boolean(data.success), status: data.status };
+      return { success: Boolean(data.success), status: data.status, httpStatus: response.status };
     } catch (err: any) {
-      return { success: false, error: err.message };
+      return { success: false, error: err?.message || 'Heartbeat network error' };
     }
   }
 
   /**
-   * Reports detailed resource metrics and telemetry to the backend
+   * Reports detailed resource metrics to the backend
    */
   public async sendHealthReport(metricsPayload: any): Promise<{ success: boolean; error?: string }> {
     const url = `${this.getBaseUrl()}/api/agent/health-report`;
     try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          ...this.getHeaders(),
-          'Content-Type': 'application/json'
+      const response = await this.fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            ...this.getHeaders(),
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(metricsPayload)
         },
-        body: JSON.stringify(metricsPayload)
-      });
+        TIMEOUT_HEARTBEAT_MS
+      );
       const data = (await response.json().catch(() => ({}))) as { success?: boolean; error?: string };
       return { success: response.ok && Boolean(data.success), error: data.error };
     } catch (err: any) {
-      return { success: false, error: err.message };
+      return { success: false, error: err?.message || 'Health report error' };
     }
   }
 
@@ -203,10 +318,15 @@ export class ApiClient {
     error?: string;
   }> {
     try {
-      const response = await fetch(`${this.getBaseUrl()}/api/agent/info`, {
-        method: 'GET',
-        headers: this.getHeaders()
-      });
+      const response = await this.fetchWithRetry(
+        `${this.getBaseUrl()}/api/agent/info`,
+        {
+          method: 'GET',
+          headers: this.getHeaders()
+        },
+        TIMEOUT_DEFAULT_MS,
+        1
+      );
       const data = (await response.json().catch(() => ({}))) as any;
       if (!response.ok || !data.success) {
         return { success: false, error: data.error || `HTTP ${response.status}: Failed to retrieve shop details.` };
@@ -233,12 +353,12 @@ export class ApiClient {
         }
       };
     } catch (err: any) {
-      return { success: false, error: err.message };
+      return { success: false, error: err?.message || 'Failed to retrieve shop details.' };
     }
   }
 
   /**
-   * Pushes discovered Windows printers to shop inventory
+   * Fetches printer subscription limits from backend
    */
   public async getPrinterEntitlements(): Promise<{
     success: boolean;
@@ -249,11 +369,16 @@ export class ApiClient {
     error?: string;
   }> {
     try {
-      const response = await fetch(`${this.getBaseUrl()}/api/agent/printer-entitlements`, {
-        method: 'GET',
-        headers: this.getHeaders()
-      });
-      const data = (await response.json()) as {
+      const response = await this.fetchWithRetry(
+        `${this.getBaseUrl()}/api/agent/printer-entitlements`,
+        {
+          method: 'GET',
+          headers: this.getHeaders()
+        },
+        TIMEOUT_DEFAULT_MS,
+        1
+      );
+      const data = (await response.json().catch(() => ({}))) as {
         success?: boolean;
         printerLimit?: number;
         planName?: string;
@@ -272,7 +397,7 @@ export class ApiClient {
         agentRegisteredCount: data.agentRegisteredCount
       };
     } catch (err: any) {
-      return { success: false, error: err.message };
+      return { success: false, error: err?.message || 'Failed to read printer plan.' };
     }
   }
 
@@ -282,11 +407,16 @@ export class ApiClient {
     error?: string;
   }> {
     try {
-      const response = await fetch(`${this.getBaseUrl()}/api/agent/entitlements`, {
-        method: 'GET',
-        headers: this.getHeaders()
-      });
-      const data = (await response.json()) as {
+      const response = await this.fetchWithRetry(
+        `${this.getBaseUrl()}/api/agent/entitlements`,
+        {
+          method: 'GET',
+          headers: this.getHeaders()
+        },
+        TIMEOUT_DEFAULT_MS,
+        1
+      );
+      const data = (await response.json().catch(() => ({}))) as {
         success?: boolean;
         entitlements?: PlanEntitlements;
         error?: string;
@@ -299,23 +429,30 @@ export class ApiClient {
         entitlements: data.entitlements
       };
     } catch (err: any) {
-      return { success: false, error: err.message };
+      return { success: false, error: err?.message || 'Failed to read subscription entitlements.' };
     }
   }
 
   public async syncPrinters(printers: DiscoveredPrinter[]): Promise<{ success: boolean; error?: string }> {
     const url = `${this.getBaseUrl()}/api/agent/printers/sync`;
     try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: this.getHeaders(),
-        body: JSON.stringify({ printers })
-      });
+      const response = await this.fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: this.getHeaders(),
+          body: JSON.stringify({ printers })
+        },
+        TIMEOUT_MUTATION_MS
+      );
 
-      const data = (await response.json()) as { success?: boolean; error?: string };
-      return { success: response.ok && Boolean(data.success), error: data.error || (!response.ok ? `HTTP ${response.status}` : undefined) };
+      const data = (await response.json().catch(() => ({}))) as { success?: boolean; error?: string };
+      return {
+        success: response.ok && Boolean(data.success),
+        error: data.error || (!response.ok ? `HTTP ${response.status}` : undefined)
+      };
     } catch (err: any) {
-      return { success: false, error: err.message };
+      return { success: false, error: err?.message || 'Printer sync failed' };
     }
   }
 
@@ -325,11 +462,15 @@ export class ApiClient {
   ): Promise<{ success: boolean; error?: string; code?: string }> {
     const url = `${this.getBaseUrl()}/api/agent/printers/register`;
     try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: this.getHeaders(),
-        body: JSON.stringify({ printerName, registered })
-      });
+      const response = await this.fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: this.getHeaders(),
+          body: JSON.stringify({ printerName, registered })
+        },
+        TIMEOUT_MUTATION_MS
+      );
 
       const data = (await response.json().catch(() => ({}))) as { success?: boolean; error?: string; code?: string };
       return {
@@ -338,7 +479,7 @@ export class ApiClient {
         code: data.code
       };
     } catch (err: any) {
-      return { success: false, error: err.message };
+      return { success: false, error: err?.message || 'Printer registration failed' };
     }
   }
 
@@ -349,15 +490,19 @@ export class ApiClient {
   ): Promise<{ success: boolean; error?: string }> {
     const url = `${this.getBaseUrl()}/api/agent/printers/${encodeURIComponent(printerName)}/owner-config`;
     try {
-      const response = await fetch(url, {
-        method: 'PUT',
-        headers: this.getHeaders(),
-        body: JSON.stringify({ ownerConfig, effectiveCapabilities })
-      });
+      const response = await this.fetchWithTimeout(
+        url,
+        {
+          method: 'PUT',
+          headers: this.getHeaders(),
+          body: JSON.stringify({ ownerConfig, effectiveCapabilities })
+        },
+        TIMEOUT_MUTATION_MS
+      );
       const data = (await response.json().catch(() => ({}))) as { success?: boolean; error?: string };
       return { success: response.ok && Boolean(data.success), error: data.error };
     } catch (err: any) {
-      return { success: false, error: err.message };
+      return { success: false, error: err?.message || 'Owner config update failed' };
     }
   }
 
@@ -367,17 +512,24 @@ export class ApiClient {
   public async fetchPendingJobs(): Promise<{
     success: boolean;
     jobs: PrintJobItem[];
+    httpStatus?: number;
     error?: string;
     code?: string;
     sessionReplaced?: boolean;
+    authInvalid?: boolean;
   }> {
     const url = `${this.getBaseUrl()}/api/agent/jobs?shopId=${encodeURIComponent(this.config.shopId)}`;
 
     try {
-      const response = await fetch(url, {
-        method: 'GET',
-        headers: this.getHeaders()
-      });
+      const response = await this.fetchWithRetry(
+        url,
+        {
+          method: 'GET',
+          headers: this.getHeaders()
+        },
+        TIMEOUT_DEFAULT_MS,
+        1
+      );
 
       const data = (await response.json().catch(() => ({}))) as {
         success?: boolean;
@@ -387,83 +539,123 @@ export class ApiClient {
       };
 
       if (!response.ok || !data.success) {
+        const sessionReplaced =
+          data.code === 'SESSION_REPLACED' || Boolean(data.error?.includes('replaced by another device'));
+        const authInvalid =
+          response.status === 401 ||
+          (response.status === 403 &&
+            ['INVALID_AGENT_TOKEN', 'UNAUTHORIZED', 'REVOKED', 'SESSION_REPLACED', 'MISSING_CREDENTIALS'].includes(
+              String(data.code || '')
+            ));
+
         return {
           success: false,
           jobs: [],
+          httpStatus: response.status,
           code: data.code,
-          sessionReplaced: data.code === 'SESSION_REPLACED' || data.error?.includes('replaced by another device'),
+          sessionReplaced,
+          authInvalid,
           error: data.error || `HTTP ${response.status}`
         };
       }
 
-      return { success: true, jobs: data.jobs || [] };
+      return { success: true, jobs: data.jobs || [], httpStatus: response.status };
     } catch (err: any) {
-      return { success: false, jobs: [], error: err.message };
+      return { success: false, jobs: [], error: err?.message || 'Job poll network error' };
     }
   }
 
   /**
    * Claims a print job to lock it exclusively for this desktop agent
    */
-  public async claimJob(jobId: string): Promise<{ success: boolean; job?: PrintJobItem; error?: string }> {
+  public async claimJob(jobId: string): Promise<{ success: boolean; job?: PrintJobItem; httpStatus?: number; error?: string }> {
     const url = `${this.getBaseUrl()}/api/agent/jobs/${encodeURIComponent(jobId)}/claim`;
 
     try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: this.getHeaders()
-      });
+      const response = await this.fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: this.getHeaders()
+        },
+        TIMEOUT_MUTATION_MS
+      );
 
-      const data = (await response.json()) as { success?: boolean; error?: string; job?: PrintJobItem };
+      const data = (await response.json().catch(() => ({}))) as { success?: boolean; error?: string; job?: PrintJobItem };
       if (!response.ok || !data.success) {
-        return { success: false, error: data.error || 'Failed to claim job' };
+        return {
+          success: false,
+          httpStatus: response.status,
+          error: data.error || `Failed to claim job (HTTP ${response.status})`
+        };
       }
 
-      return { success: true, job: data.job };
+      return { success: true, job: data.job, httpStatus: response.status };
     } catch (err: any) {
-      return { success: false, error: err.message };
+      return { success: false, error: err?.message || 'Claim request timed out' };
     }
   }
 
   /**
-   * Updates job status (DOWNLOADING | PRINTING | SUBMITTED_TO_SPOOLER | COMPLETED | FAILED | REQUIRES_ATTENTION | AWAITING_RECONCILIATION)
+   * Updates job status on the authoritative backend database.
+   * Clamps optional string/numeric fields to match strict backend validation bounds.
    */
   public async updateJobStatus(
     jobId: string,
-    status: 'QUEUED' | 'ASSIGNED' | 'DOWNLOADING' | 'PRINTING' | 'SUBMITTED_TO_SPOOLER' | 'COMPLETED' | 'FAILED' | 'REQUIRES_ATTENTION' | 'AWAITING_RECONCILIATION',
+    status:
+      | 'QUEUED'
+      | 'ASSIGNED'
+      | 'DOWNLOADING'
+      | 'PRINTING'
+      | 'SUBMITTED_TO_SPOOLER'
+      | 'COMPLETED'
+      | 'FAILED'
+      | 'REQUIRES_ATTENTION'
+      | 'AWAITING_RECONCILIATION',
     errorMessage?: string,
     printerName?: string,
     retrySafe?: boolean,
     pagesPrinted?: number,
     spoolerJobId?: string | number
-  ): Promise<{ success: boolean; error?: string }> {
+  ): Promise<{ success: boolean; httpStatus?: number; error?: string }> {
     const url = `${this.getBaseUrl()}/api/agent/jobs/${encodeURIComponent(jobId)}/status`;
     const correlationId = `corr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+    const clampedError = typeof errorMessage === 'string' && errorMessage.length > 0 ? errorMessage.slice(0, 1000) : undefined;
+    const clampedPrinter = typeof printerName === 'string' && printerName.trim().length > 0 ? printerName.trim().slice(0, 200) : undefined;
+    const safePagesPrinted =
+      typeof pagesPrinted === 'number' && Number.isFinite(pagesPrinted) && pagesPrinted >= 0
+        ? Math.floor(pagesPrinted)
+        : undefined;
 
     logger.info('NETWORK', `[Sync] Updating job status (Correlation: ${correlationId})`, {
       jobId,
       status,
       spoolerJobId: spoolerJobId || null,
-      printerName: printerName || null,
+      printerName: clampedPrinter || null,
       operationName: 'UPDATE_JOB_STATUS'
     });
 
     try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          ...this.getHeaders(),
-          'x-correlation-id': correlationId
+      const response = await this.fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            ...this.getHeaders(),
+            'x-correlation-id': correlationId
+          },
+          body: JSON.stringify({
+            status,
+            errorMessage: clampedError,
+            printerName: clampedPrinter,
+            retrySafe,
+            pagesPrinted: safePagesPrinted,
+            spoolerJobId
+          })
         },
-        body: JSON.stringify({
-          status,
-          errorMessage,
-          printerName,
-          retrySafe,
-          pagesPrinted,
-          spoolerJobId
-        })
-      });
+        TIMEOUT_MUTATION_MS
+      );
 
       const data = (await response.json().catch(() => ({}))) as { success?: boolean; error?: string };
 
@@ -474,11 +666,11 @@ export class ApiClient {
           httpStatus: response.status,
           error: data.error
         });
-        return { success: false, error: data.error || `HTTP ${response.status}` };
+        return { success: false, httpStatus: response.status, error: data.error || `HTTP ${response.status}` };
       }
 
       logger.info('NETWORK', `[Sync] Status ${status} synced successfully for job ${jobId} (Correlation: ${correlationId})`);
-      return { success: true };
+      return { success: true, httpStatus: response.status };
     } catch (err: any) {
       const errMsg = err?.message || String(err);
       logger.error('NETWORK', `[Sync] Network exception while syncing status for job ${jobId}`, {
@@ -494,9 +686,12 @@ export class ApiClient {
    * Validates that a backend-issued signed storage URL uses HTTPS and belongs to
    * an approved private object storage domain (Cloudflare R2, Supabase Storage, or configured backend).
    */
-  private isAllowedSignedStorageUrl(rawUrl: string): URL | null {
+  public isAllowedSignedStorageUrl(rawUrl: string): URL | null {
     try {
       const parsed = new URL(rawUrl);
+      if (parsed.username || parsed.password) {
+        return null;
+      }
       const backendOrigin = new URL(this.getBaseUrl()).origin;
       if (parsed.origin === backendOrigin) {
         return parsed;
@@ -505,7 +700,7 @@ export class ApiClient {
         return null;
       }
       const host = parsed.hostname.toLowerCase();
-      const isCloudflareR2 = host.endsWith('.r2.cloudflarestorage.com');
+      const isCloudflareR2 = host.endsWith('.r2.cloudflarestorage.com') || host.endsWith('.r2.dev');
       const isSupabaseStorage = host.endsWith('.supabase.co') && parsed.pathname.includes('/storage/v1/object/sign/');
       if (!isCloudflareR2 && !isSupabaseStorage) {
         return null;
@@ -530,19 +725,24 @@ export class ApiClient {
     expectedSizeBytes?: number | null;
     storageProvider?: string;
     fallbackToStream?: boolean;
+    httpStatus?: number;
     error?: string;
   }> {
     const query = fileId ? `?fileId=${encodeURIComponent(fileId)}` : '';
     const url = `${this.getBaseUrl()}/api/agent/jobs/${encodeURIComponent(jobId)}/download-url${query}`;
     try {
-      const res = await fetch(url, {
-        method: 'GET',
-        headers: this.getHeaders(),
-        redirect: 'error'
-      });
+      const res = await this.fetchWithTimeout(
+        url,
+        {
+          method: 'GET',
+          headers: this.getHeaders(),
+          redirect: 'error'
+        },
+        TIMEOUT_DEFAULT_MS
+      );
 
       if (res.status === 404) {
-        return { success: false, fallbackToStream: true };
+        return { success: false, httpStatus: 404, fallbackToStream: true };
       }
 
       if (!res.ok) {
@@ -550,20 +750,21 @@ export class ApiClient {
         try {
           const body = (await res.json()) as any;
           if (body?.code === 'DIRECT_SIGNED_URL_UNAVAILABLE') {
-            return { success: false, fallbackToStream: true };
+            return { success: false, httpStatus: res.status, fallbackToStream: true };
           }
           if (body?.error) errMsg = String(body.error);
         } catch {}
-        return { success: false, error: errMsg };
+        return { success: false, httpStatus: res.status, error: errMsg };
       }
 
       const data = (await res.json()) as any;
       if (!data?.success || typeof data?.signedUrl !== 'string') {
-        return { success: false, fallbackToStream: true };
+        return { success: false, httpStatus: res.status, fallbackToStream: true };
       }
 
       return {
         success: true,
+        httpStatus: res.status,
         signedUrl: data.signedUrl,
         expectedSha256: typeof data.sha256 === 'string' && data.sha256.length === 64 ? data.sha256.toLowerCase() : null,
         expectedSizeBytes: typeof data.sizeBytes === 'number' && data.sizeBytes > 0 ? data.sizeBytes : null,
@@ -576,9 +777,206 @@ export class ApiClient {
   }
 
   /**
+   * Streams a single download target directly to a temporary `.part` file on disk
+   * while computing incremental SHA-256 and inspecting binary magic numbers.
+   */
+  private async streamToVerifiedFile(params: {
+    jobId: string;
+    targetUrl: URL;
+    sendAgentAuthHeaders: boolean;
+    sourceLabel: string;
+    expectedSha256: string | null;
+    expectedSizeBytes: number | null;
+  }): Promise<{ success: boolean; filePath?: string; httpStatus?: number; error?: string }> {
+    const tempDir = getTempSpoolDir();
+    if (!fs.existsSync(tempDir)) {
+      fs.mkdirSync(tempDir, { recursive: true, mode: 0o700 });
+    }
+
+    const baseName = `${M2MCrypto.sanitizeFilename(params.jobId)}_${crypto.randomUUID()}`;
+    const partPath = M2MCrypto.assertPathWithinBase(tempDir, path.join(tempDir, `${baseName}.part`));
+    let fd: number | null = null;
+    let partCleanedUp = false;
+
+    const cleanupPart = () => {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+        fd = null;
+      }
+      if (!partCleanedUp) {
+        partCleanedUp = true;
+        try {
+          if (fs.existsSync(partPath)) {
+            fs.unlinkSync(partPath);
+          }
+        } catch {}
+      }
+    };
+
+    try {
+      const response = await this.fetchWithTimeout(
+        params.targetUrl,
+        {
+          method: 'GET',
+          headers: params.sendAgentAuthHeaders ? this.getHeaders() : { Accept: '*/*' },
+          redirect: 'error'
+        },
+        TIMEOUT_DOWNLOAD_MS
+      );
+
+      if (!response.ok) {
+        const ct = response.headers.get('content-type')?.toLowerCase() || '';
+        if (ct.includes('application/json')) {
+          try {
+            const errData = (await response.json()) as any;
+            return {
+              success: false,
+              httpStatus: response.status,
+              error: errData?.error || `Server rejected document download with HTTP ${response.status}`
+            };
+          } catch {}
+        }
+        if (ct.includes('text/html') || ct.includes('application/xml') || ct.includes('text/xml')) {
+          return {
+            success: false,
+            httpStatus: response.status,
+            error: `Document download failed with HTTP ${response.status}`
+          };
+        }
+        return {
+          success: false,
+          httpStatus: response.status,
+          error: `Document download failed with HTTP ${response.status}`
+        };
+      }
+
+      const contentLength = Number(response.headers.get('content-length'));
+      if (Number.isFinite(contentLength) && contentLength > MAX_DOCUMENT_BYTES) {
+        return { success: false, error: 'Downloaded document exceeds the 100 MB limit.' };
+      }
+
+      const reader = response.body?.getReader();
+      if (!reader) {
+        return { success: false, error: 'Storage returned an empty document response.' };
+      }
+
+      fd = fs.openSync(partPath, 'wx', 0o600);
+      const hash = crypto.createHash('sha256');
+      const headerChunks: Buffer[] = [];
+      let headerBytes = 0;
+      let totalBytes = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+
+        totalBytes += value.byteLength;
+        if (totalBytes > MAX_DOCUMENT_BYTES) {
+          try {
+            await reader.cancel();
+          } catch {}
+          cleanupPart();
+          return { success: false, error: 'Downloaded document exceeds the 100 MB limit.' };
+        }
+
+        const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+        fs.writeSync(fd, buf);
+        hash.update(buf);
+
+        if (headerBytes < 256) {
+          const needed = Math.min(buf.length, 256 - headerBytes);
+          headerChunks.push(buf.subarray(0, needed));
+          headerBytes += needed;
+        }
+      }
+
+      fs.closeSync(fd);
+      fd = null;
+
+      if (totalBytes === 0) {
+        cleanupPart();
+        return { success: false, error: 'Downloaded document is empty.' };
+      }
+
+      if (params.expectedSizeBytes !== null && totalBytes !== params.expectedSizeBytes) {
+        cleanupPart();
+        return {
+          success: false,
+          error: `Downloaded file size mismatch (expected ${params.expectedSizeBytes} bytes, received ${totalBytes} bytes).`
+        };
+      }
+
+      if (params.expectedSha256 && params.expectedSha256 !== '0'.repeat(64)) {
+        const actualSha256 = hash.digest('hex');
+        if (actualSha256 !== params.expectedSha256) {
+          cleanupPart();
+          return {
+            success: false,
+            error: 'Downloaded file failed cryptographic SHA-256 integrity verification.'
+          };
+        }
+      }
+
+      const headerBuffer = Buffer.concat(headerChunks);
+      const detectedFormat = detectMagicFormat(headerBuffer);
+      if (!detectedFormat) {
+        const preview = headerBuffer.toString('utf8').trim().toLowerCase();
+        cleanupPart();
+        if (preview.startsWith('<!doctype') || preview.includes('<html')) {
+          return { success: false, error: 'Downloaded file is an HTML web page rather than a printable document.' };
+        }
+        if (preview.startsWith('{') || preview.startsWith('[')) {
+          return { success: false, error: 'Downloaded file is a JSON payload rather than a printable document.' };
+        }
+        return {
+          success: false,
+          error: 'Downloaded file content does not match genuine document/image binary signatures (expected PDF, PNG, JPEG, or WEBP).'
+        };
+      }
+
+      const extensionByFormat: Record<'pdf' | 'jpeg' | 'png' | 'webp', string> = {
+        pdf: '.pdf',
+        jpeg: '.jpg',
+        png: '.png',
+        webp: '.webp'
+      };
+
+      const finalPath = M2MCrypto.assertPathWithinBase(
+        tempDir,
+        path.join(tempDir, `${baseName}${extensionByFormat[detectedFormat]}`)
+      );
+      fs.renameSync(partPath, finalPath);
+      partCleanedUp = true;
+
+      const diskFileSize = fs.existsSync(finalPath) ? fs.statSync(finalPath).size : 0;
+      logger.info('NETWORK', `Document stream & verification complete for ${params.jobId}`, {
+        source: params.sourceLabel,
+        targetFilePath: finalPath,
+        diskFileSize,
+        detectedFormat,
+        integrityVerified: Boolean(params.expectedSha256)
+      });
+
+      return { success: true, filePath: finalPath };
+    } catch (err: any) {
+      cleanupPart();
+      logger.error('NETWORK', `Error streaming document for ${params.jobId}: ${err?.message || err}`);
+      return { success: false, error: err?.message || 'Document download failed.' };
+    } finally {
+      if (!partCleanedUp) {
+        cleanupPart();
+      }
+    }
+  }
+
+  /**
    * Downloads print document safely into temporary local storage for printing.
-   * Prefers fresh short-lived signed R2 download URLs (verifying SHA-256 + binary magic bytes)
-   * and falls back cleanly to authenticated backend streaming for legacy documents.
+   * Streams directly to disk via `.part` temp files (preventing large RAM allocations),
+   * verifies SHA-256 + binary magic bytes, automatically refreshes expired R2 signed URLs once,
+   * and falls back cleanly to authenticated backend streaming when needed.
    */
   public async downloadDocument(
     jobId: string,
@@ -593,191 +991,84 @@ export class ApiClient {
       } catch {}
     }
 
-    let downloadTarget: URL | null = null;
-    let sendAgentAuthHeaders = true;
-    let expectedSha256: string | null = null;
-    let expectedSizeBytes: number | null = null;
-    let sourceLabel = 'configured backend';
+    const backendOrigin = new URL(this.getBaseUrl()).origin;
 
     // Step 1: Request a fresh signed URL from the backend (M2M authenticated)
     const signedRes = await this.requestSignedDownloadUrl(jobId, resolvedFileId);
     if (signedRes.success && signedRes.signedUrl) {
       const validatedSignedUrl = this.isAllowedSignedStorageUrl(signedRes.signedUrl);
       if (validatedSignedUrl) {
-        downloadTarget = validatedSignedUrl;
-        // Never send M2M agent credentials to external R2/Supabase storage endpoints
-        sendAgentAuthHeaders = validatedSignedUrl.origin === new URL(this.getBaseUrl()).origin;
-        expectedSha256 = signedRes.expectedSha256 ?? null;
-        expectedSizeBytes = signedRes.expectedSizeBytes ?? null;
-        sourceLabel = signedRes.storageProvider === 'r2' ? 'Cloudflare R2 signed URL' : 'private cloud storage signed URL';
+        const sendAuth = validatedSignedUrl.origin === backendOrigin;
+        const sourceLabel =
+          signedRes.storageProvider === 'r2' ? 'Cloudflare R2 signed URL' : 'private cloud storage signed URL';
+        logger.info('NETWORK', `Downloading document for job ${jobId} via ${sourceLabel}.`);
+
+        const firstAttempt = await this.streamToVerifiedFile({
+          jobId,
+          targetUrl: validatedSignedUrl,
+          sendAgentAuthHeaders: sendAuth,
+          sourceLabel,
+          expectedSha256: signedRes.expectedSha256 ?? null,
+          expectedSizeBytes: signedRes.expectedSizeBytes ?? null
+        });
+
+        if (firstAttempt.success) {
+          return firstAttempt;
+        }
+
+        // If signed URL expired / clock-skew rejected (HTTP 400 or 403), request one fresh URL and retry once
+        if (firstAttempt.httpStatus === 400 || firstAttempt.httpStatus === 403) {
+          logger.warn('NETWORK', `Signed storage URL returned HTTP ${firstAttempt.httpStatus} for ${jobId}; requesting fresh signed URL...`);
+          const refreshRes = await this.requestSignedDownloadUrl(jobId, resolvedFileId);
+          if (refreshRes.success && refreshRes.signedUrl) {
+            const refreshedUrl = this.isAllowedSignedStorageUrl(refreshRes.signedUrl);
+            if (refreshedUrl) {
+              const secondAttempt = await this.streamToVerifiedFile({
+                jobId,
+                targetUrl: refreshedUrl,
+                sendAgentAuthHeaders: refreshedUrl.origin === backendOrigin,
+                sourceLabel: `${sourceLabel} (refreshed)`,
+                expectedSha256: refreshRes.expectedSha256 ?? null,
+                expectedSizeBytes: refreshRes.expectedSizeBytes ?? null
+              });
+              if (secondAttempt.success) {
+                return secondAttempt;
+              }
+            }
+          }
+          // Fall through to authenticated backend stream fallback below
+        } else {
+          return firstAttempt;
+        }
       }
     } else if (!signedRes.fallbackToStream && signedRes.error) {
-      // Hard authorization/payment denial (e.g. 403 unpaid or cross-shop) — do not bypass
+      // Hard authorization/payment denial (e.g. 401/403 unpaid or cross-shop) — do not bypass
       return { success: false, error: signedRes.error };
     }
 
-    // Step 2: Legacy backend stream fallback if signed URL was unavailable
-    if (!downloadTarget) {
-      try {
-        const fallbackTarget = new URL(
-          downloadPathOrUrl ||
-            `/api/agent/jobs/${encodeURIComponent(jobId)}/file${resolvedFileId ? `?fileId=${encodeURIComponent(resolvedFileId)}` : ''}`,
-          `${this.getBaseUrl()}/`
-        );
-        if (fallbackTarget.origin !== new URL(this.getBaseUrl()).origin) {
-          return { success: false, error: 'Document URL must use the configured EasyToPrint backend.' };
-        }
-        downloadTarget = fallbackTarget;
-        sendAgentAuthHeaders = true;
-      } catch {
-        return { success: false, error: 'Invalid document download URL.' };
-      }
-    }
-
-    logger.info('NETWORK', `Downloading document for job ${jobId} via ${sourceLabel}.`);
-
+    // Step 2: Authenticated backend stream fallback
+    let fallbackTarget: URL;
     try {
-      const response = await fetch(downloadTarget, {
-        method: 'GET',
-        headers: sendAgentAuthHeaders ? this.getHeaders() : { Accept: '*/*' },
-        redirect: 'error'
-      });
-
-      if (!response.ok) {
-        const ct = response.headers.get('content-type')?.toLowerCase() || '';
-        if (ct.includes('application/json')) {
-          try {
-            const errData = (await response.json()) as any;
-            return { success: false, error: errData?.error || `Server rejected document download with HTTP ${response.status}` };
-          } catch {}
-        }
-        if (ct.includes('text/html')) {
-          return { success: false, error: `Document download failed: Server returned an HTML error page (HTTP ${response.status}).` };
-        }
-        return { success: false, error: `Document download failed with HTTP ${response.status}` };
-      }
-
-      const contentLength = Number(response.headers.get('content-length'));
-      if (Number.isFinite(contentLength) && contentLength > 100 * 1024 * 1024) {
-        return { success: false, error: 'Downloaded document exceeds the 100 MB limit.' };
-      }
-      const reader = response.body?.getReader();
-      if (!reader) return { success: false, error: 'Storage returned an empty document response.' };
-      const chunks: Uint8Array[] = [];
-      let totalBytes = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        totalBytes += value.byteLength;
-        if (totalBytes > 100 * 1024 * 1024) {
-          await reader.cancel();
-          return { success: false, error: 'Downloaded document exceeds the 100 MB limit.' };
-        }
-        chunks.push(value);
-      }
-      if (totalBytes === 0) return { success: false, error: 'Downloaded document is empty.' };
-      const buffer = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
-
-      // Verify byte size & SHA-256 download integrity when authoritative metadata is provided
-      if (expectedSizeBytes !== null && buffer.length !== expectedSizeBytes) {
-        return {
-          success: false,
-          error: `Downloaded file size mismatch (expected ${expectedSizeBytes} bytes, received ${buffer.length} bytes).`
-        };
-      }
-      if (expectedSha256 && expectedSha256 !== '0'.repeat(64)) {
-        const actualSha256 = crypto.createHash('sha256').update(buffer).digest('hex');
-        if (actualSha256 !== expectedSha256) {
-          return {
-            success: false,
-            error: 'Downloaded file failed cryptographic SHA-256 integrity verification.'
-          };
-        }
-      }
-
-      // Inspect binary magic numbers directly from the downloaded buffer
-      let detectedFormat: 'pdf' | 'png' | 'jpeg' | 'webp' | null = null;
-      if (buffer.length >= 5 && buffer.subarray(0, 5).equals(Buffer.from('%PDF-'))) {
-        detectedFormat = 'pdf';
-      } else if (
-        buffer.length >= 8 &&
-        buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
-      ) {
-        detectedFormat = 'png';
-      } else if (
-        buffer.length >= 3 &&
-        buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff
-      ) {
-        detectedFormat = 'jpeg';
-      } else if (
-        buffer.length >= 12 &&
-        buffer.toString('ascii', 0, 4) === 'RIFF' &&
-        buffer.toString('ascii', 8, 12) === 'WEBP'
-      ) {
-        detectedFormat = 'webp';
-      }
-
-      if (!detectedFormat) {
-        const preview = buffer.toString('utf8', 0, Math.min(256, buffer.length)).trim().toLowerCase();
-        if (preview.startsWith('<!doctype') || preview.includes('<html')) {
-          return { success: false, error: 'Downloaded file is an HTML web page rather than a printable document.' };
-        }
-        if (preview.startsWith('{') || preview.startsWith('[')) {
-          return { success: false, error: 'Downloaded file is a JSON payload rather than a printable document.' };
-        }
-        return { success: false, error: 'Downloaded file content does not match genuine document/image binary signatures (expected PDF, PNG, JPEG, or WEBP).' };
-      }
-
-      const extensionByFormat: Record<string, string> = {
-        pdf: '.pdf',
-        jpeg: '.jpg',
-        png: '.png',
-        webp: '.webp'
-      };
-
-      const formatByMime: Record<string, 'pdf' | 'jpeg' | 'png' | 'webp'> = {
-        'application/pdf': 'pdf',
-        'image/jpeg': 'jpeg',
-        'image/png': 'png',
-        'image/webp': 'webp'
-      };
-
-      const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() || '';
-      if (contentType && formatByMime[contentType] && formatByMime[contentType] !== detectedFormat) {
-        logger.warn('NETWORK', `Declared Content-Type (${contentType}) differed from binary payload signature (${detectedFormat}). Using verified binary payload.`);
-      }
-
-      const tempDir = getTempSpoolDir();
-      if (!fs.existsSync(tempDir)) {
-        fs.mkdirSync(tempDir, { recursive: true, mode: 0o700 });
-      }
-      logger.info('NETWORK', `Spool directory status for ${jobId}:`, {
-        resolvedTempDir: tempDir,
-        existsNow: fs.existsSync(tempDir)
-      });
-
-      const filePath = path.join(
-        tempDir,
-        `${M2MCrypto.sanitizeFilename(jobId)}_${crypto.randomUUID()}${extensionByFormat[detectedFormat]}`
+      fallbackTarget = new URL(
+        downloadPathOrUrl ||
+          `/api/agent/jobs/${encodeURIComponent(jobId)}/file${resolvedFileId ? `?fileId=${encodeURIComponent(resolvedFileId)}` : ''}`,
+        `${this.getBaseUrl()}/`
       );
-      fs.writeFileSync(filePath, buffer, { flag: 'wx', mode: 0o600 });
-      const fileSavedSuccessfully = fs.existsSync(filePath);
-      const actualSize = fileSavedSuccessfully ? fs.statSync(filePath).size : 0;
-
-      logger.info('NETWORK', `Document download & local disk write complete for ${jobId}:`, {
-        source: sourceLabel,
-        targetFilePath: filePath,
-        bufferSize: buffer.length,
-        diskFileSize: actualSize,
-        detectedFormat,
-        integrityVerified: Boolean(expectedSha256),
-        fileExistsOnDisk: fileSavedSuccessfully
-      });
-
-      return { success: true, filePath };
-    } catch (err: any) {
-      logger.error('NETWORK', `Error downloading document for ${jobId}: ${err.message}`);
-      return { success: false, error: err.message };
+      if (fallbackTarget.origin !== backendOrigin) {
+        return { success: false, error: 'Document URL must use the configured EasyToPrint backend.' };
+      }
+    } catch {
+      return { success: false, error: 'Invalid document download URL.' };
     }
+
+    logger.info('NETWORK', `Downloading document for job ${jobId} via authenticated backend stream.`);
+    return this.streamToVerifiedFile({
+      jobId,
+      targetUrl: fallbackTarget,
+      sendAgentAuthHeaders: true,
+      sourceLabel: 'configured backend stream',
+      expectedSha256: null,
+      expectedSizeBytes: null
+    });
   }
 }

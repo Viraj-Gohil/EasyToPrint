@@ -123,7 +123,12 @@ class SystemHealthManager {
 
   private async checkWindowsSpooler(): Promise<{ running: boolean; serviceName: string; statusMessage: string; recentErrors: string[] }> {
     if (process.platform !== 'win32') {
-      return { running: true, serviceName: 'Spooler', statusMessage: 'Non-Windows development environment (Spooler simulated)', recentErrors: [] };
+      return {
+        running: false,
+        serviceName: 'Spooler',
+        statusMessage: 'Windows Print Spooler is only available when running on Windows 10/11.',
+        recentErrors: []
+      };
     }
     try {
       const { stdout } = await execAsync('sc query spooler', { timeout: 3000 });
@@ -256,7 +261,7 @@ class SystemHealthManager {
       });
     }
 
-    if (!spoolerCheck.running) {
+    if (process.platform === 'win32' && !spoolerCheck.running) {
       alerts.push({
         id: 'alt_spooler_stopped',
         severity: 'CRITICAL',
@@ -362,19 +367,18 @@ class SystemHealthManager {
   public async getMetricsPayload(agentId: string, shopId: string) {
     const health = await this.getSystemHealth();
     const appDataDir = appPath();
-    const spoolDir = path.join(appDataDir, 'spool');
-    const tempDir = path.join(appDataDir, 'temp');
-    const cacheDir = path.join(appDataDir, 'cache');
+    const spoolDir = getTempSpoolDir();
+    const cacheDir = getTempPdfCacheDir();
     const logsDir = path.join(appDataDir, 'logs');
-    const sqlitePath = path.join(appDataDir, 'vault.db');
+    const configPath = path.join(appDataDir, 'config.json');
 
     const spoolSizeMb = this.getDirectorySizeMb(spoolDir);
-    const tempSizeMb = this.getDirectorySizeMb(tempDir);
     const cacheSizeMb = this.getDirectorySizeMb(cacheDir);
     const logsSizeMb = this.getDirectorySizeMb(logsDir);
-    const sqliteSizeMb = fs.existsSync(sqlitePath) ? parseFloat((fs.statSync(sqlitePath).size / (1024 * 1024)).toFixed(2)) : 1.2;
+    const tempSizeMb = parseFloat((spoolSizeMb + cacheSizeMb).toFixed(2));
+    const sqliteSizeMb = fs.existsSync(configPath) ? parseFloat((fs.statSync(configPath).size / (1024 * 1024)).toFixed(3)) : 0;
 
-    const agentStorageBytes = Math.round((spoolSizeMb + tempSizeMb + cacheSizeMb + logsSizeMb + sqliteSizeMb) * 1024 * 1024);
+    const agentStorageBytes = Math.round((spoolSizeMb + cacheSizeMb + logsSizeMb + sqliteSizeMb) * 1024 * 1024);
     const memUsage = process.memoryUsage();
 
     const onlinePrintersCount = health.printers.filter((p) => p.isOnline).length;

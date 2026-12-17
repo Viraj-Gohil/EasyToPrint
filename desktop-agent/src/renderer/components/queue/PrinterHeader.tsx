@@ -13,6 +13,7 @@ export const PrinterHeader: React.FC<PrinterHeaderProps> = React.memo(
     const isOffline = !printer.isOnline || printer.status === 'OFFLINE';
     const isPaused = printer.isQueuePaused;
     const isPrinting = printer.status === 'PRINTING' || printer.status === 'DOWNLOADING';
+    const isUnknown = printer.status === 'UNKNOWN' && !isOffline && !isPaused && !isPrinting;
     const queuedCount = printer.waitingJobs.length + (printer.activeJob ? 1 : 0);
 
     const statusBadgeClass = isOffline
@@ -21,7 +22,9 @@ export const PrinterHeader: React.FC<PrinterHeaderProps> = React.memo(
         ? 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A] dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900'
         : isPrinting
           ? 'bg-[#E8F8EC] text-[#008F25] border-[#BCEAC4] dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-          : 'bg-[#F0F4F1] text-[#008F25] border-[#E1E7E1] dark:bg-slate-800 dark:text-emerald-300 dark:border-slate-700';
+          : isUnknown
+            ? 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+            : 'bg-[#F0F4F1] text-[#008F25] border-[#E1E7E1] dark:bg-slate-800 dark:text-emerald-300 dark:border-slate-700';
 
     const statusLabel = isOffline
       ? 'Offline'
@@ -31,7 +34,9 @@ export const PrinterHeader: React.FC<PrinterHeaderProps> = React.memo(
           ? 'Fetching'
           : isPrinting
             ? 'Printing'
-            : 'Online';
+            : isUnknown
+              ? 'Status Unknown'
+              : 'Online';
 
     return (
       <div className="px-4 py-3.5 bg-white dark:bg-[#131D33] border-b border-[#E1E7E1] dark:border-slate-800 flex items-start justify-between gap-3">

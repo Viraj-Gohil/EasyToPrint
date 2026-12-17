@@ -13,7 +13,8 @@ export type PrinterVisualStatus =
   | 'DOWNLOADING'
   | 'OFFLINE'
   | 'PAUSED'
-  | 'ERROR';
+  | 'ERROR'
+  | 'UNKNOWN';
 
 export interface PrinterQueueViewModel {
   printerId: string;
@@ -259,6 +260,7 @@ function derivePrinterVisualStatus(
     if (activeJob.printStatus === 'DOWNLOADING') return 'DOWNLOADING';
     return 'PRINTING';
   }
+  if (rawStatus === 'UNKNOWN') return 'UNKNOWN';
   return 'READY';
 }
 

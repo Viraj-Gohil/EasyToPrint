@@ -55,7 +55,7 @@ export interface IPrinterAdapter {
   getCapabilities(printerName: string, driverName?: string): Promise<ExtendedPrinterCapabilities>;
 
   /** Checks live health/status of a target printer */
-  getStatus(printerName: string): Promise<'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR'>;
+  getStatus(printerName: string): Promise<'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR' | 'UNKNOWN'>;
 
   /** Validates print job settings against hardware capabilities and policies */
   validateJob(printerName: string, fileItem: PrintFileItem, capabilities?: ExtendedPrinterCapabilities): ValidationResult;

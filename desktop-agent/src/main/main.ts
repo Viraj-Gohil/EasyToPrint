@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification, shell, dialog, clipboard, protocol } from 'electron';
+import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification, shell, dialog, clipboard, protocol, powerMonitor } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -55,6 +55,7 @@ let autoUpdateService: AutoUpdateService | null = null;
 let unsubscribeConnectivity: (() => void) | null = null;
 let isQuitting = false;
 let hasShutdownServices = false;
+let hasShownTrayMinimizeHint = false;
 let lastNotifiedStatus: AgentConnectionStatus | null = null;
 const notifiedJobIds = new Set<string>();
 let hasShownFatalDialog = false;
@@ -210,8 +211,8 @@ process.on('uncaughtException', (error: Error) => {
     hasShownFatalDialog = true;
     try {
       dialog.showErrorBox(
-        'Print Agent Error',
-        `An unexpected error occurred in Print Agent:\n\n${error?.message || String(error)}\n\nDetails have been written to:\n${logFile || getErrorLogPath()}`
+        'EasyToPrint Error',
+        `An unexpected error occurred in EasyToPrint:\n\n${error?.message || String(error)}\n\nDetails have been written to:\n${logFile || getErrorLogPath()}`
       );
     } catch {}
   }
@@ -229,9 +230,9 @@ process.on('unhandledRejection', (reason: unknown) => {
 
 // Configure Windows desktop application identity
 try {
-  app.setName('Print Agent');
+  app.setName('EasyToPrint');
   if (process.platform === 'win32') {
-    app.setAppUserModelId('com.printagent.app');
+    app.setAppUserModelId('app.easytoprint.agent');
   }
 } catch {}
 
@@ -411,13 +412,28 @@ if (!gotTheLock) {
         }
       });
 
+      // Handle Windows sleep/hibernate & wake gracefully so print polling & connectivity recover immediately
+      try {
+        powerMonitor.on('suspend', () => {
+          logger.info('AGENT', 'Windows system suspending; pausing background cloud sync cleanly.');
+          agentService.pauseForOffline();
+          updateTrayMenu();
+        });
+        powerMonitor.on('resume', () => {
+          logger.info('AGENT', 'Windows system resumed from sleep; revalidating backend connectivity...');
+          void connectivityService?.verifyConnectivity('network_event');
+        });
+      } catch (pmErr: any) {
+        logger.warn('AGENT', `Power monitor registration notice: ${pmErr?.message || pmErr}`);
+      }
+
       // Start mandatory startup connectivity verification immediately (non-blocking)
       void connectivityService.startStartupSequence();
     } catch (startupError: any) {
       const logFile = writeCrashErrorLog('startupException', startupError);
       dialog.showErrorBox(
-        'Print Agent Startup Error',
-        `Print Agent encountered an error during startup:\n\n${startupError?.message || String(startupError)}\n\nError log saved to:\n${logFile}`
+        'EasyToPrint Startup Error',
+        `EasyToPrint encountered an error during startup:\n\n${startupError?.message || String(startupError)}\n\nError log saved to:\n${logFile}`
       );
     }
   });
@@ -450,7 +466,7 @@ function createMainWindow() {
     height: 740,
     minWidth: 860,
     minHeight: 600,
-    title: 'Print Agent – EasyToPrint',
+    title: 'EasyToPrint',
     icon: windowIcon,
     backgroundColor: '#FFFFFF',
     autoHideMenuBar: true,
@@ -479,9 +495,9 @@ function createMainWindow() {
   });
 
   // Diagnostics: Wire renderer console and loading events to agent logger
-  mainWindow.webContents.on('console-message', (event) => {
-    if (event.level >= 2) {
-      logger.warn('AGENT', `[RENDERER-CONSOLE] [Level ${event.level}] ${event.message} (${event.sourceId}:${event.lineNumber})`);
+  mainWindow.webContents.on('console-message', (_event, level, message, lineNumber, sourceId) => {
+    if (level >= 2) {
+      logger.warn('AGENT', `[RENDERER-CONSOLE] [Level ${level}] ${message} (${sourceId}:${lineNumber})`);
     }
   });
 
@@ -542,12 +558,25 @@ function createMainWindow() {
     mainWindow?.focus();
   });
 
-  mainWindow.on('close', () => {
+  mainWindow.on('close', (event) => {
+    // Closing the window hides EasyToPrint to the Windows system tray so background printing stays active.
+    if (!isQuitting && !electronApp.isQuitting && tray && !tray.isDestroyed()) {
+      event.preventDefault();
+      mainWindow?.hide();
+      if (!hasShownTrayMinimizeHint) {
+        hasShownTrayMinimizeHint = true;
+        showAgentNotification(
+          'EasyToPrint Running in Background',
+          'EasyToPrint remains active in the system tray to process incoming print jobs.'
+        );
+      }
+      return;
+    }
+
     shutdownBackgroundServices();
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.removeAllListeners('close');
     }
-    app.quit();
   });
 
   mainWindow.on('closed', () => {
@@ -591,14 +620,19 @@ function updateTrayMenu() {
   tray.setToolTip(tooltipStatus);
 
   const contextMenu = Menu.buildFromTemplate([
-    { label: `EasyToPrint Agent: ${config.shopDetails?.shopName || config.shopSlug || 'Counter'}`, enabled: false },
+    { label: `EasyToPrint: ${config.shopDetails?.shopName || config.shopSlug || 'Counter'}`, enabled: false },
     { label: tooltipStatus, enabled: false },
     { type: 'separator' },
     {
-      label: 'Open EasyToPrint Agent',
+      label: 'Open EasyToPrint',
       click: () => {
-        mainWindow?.show();
-        mainWindow?.focus();
+        if (!mainWindow || mainWindow.isDestroyed()) {
+          createMainWindow();
+          return;
+        }
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
       }
     },
     {
@@ -612,12 +646,12 @@ function updateTrayMenu() {
     {
       label: 'Rescan Printers',
       click: async () => {
-        await agentService.rescanPrinters();
+        await agentService.rescanPrinters(true);
       }
     },
     { type: 'separator' },
     {
-      label: 'Quit Print Agent',
+      label: 'Quit EasyToPrint',
       click: () => {
         electronApp.isQuitting = true;
         isQuitting = true;
@@ -1082,6 +1116,9 @@ app.on('will-quit', () => {
 });
 
 app.on('window-all-closed', () => {
+  if (!isQuitting && !electronApp.isQuitting && tray && !tray.isDestroyed()) {
+    return;
+  }
   shutdownBackgroundServices();
   app.quit();
 });

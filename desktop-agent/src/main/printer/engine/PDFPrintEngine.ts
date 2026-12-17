@@ -134,12 +134,19 @@ export class PDFPrintEngine {
 
       request.onProgress?.('RENDERING', 10);
 
+      // Resolve PDF.js font & CMap assets safely in packaged Windows builds
+      const { resolvePackagedAsset } = await import('../../storage/AppPaths.js');
+      const standardFontsDir = resolvePackagedAsset('node_modules/pdfjs-dist/standard_fonts');
+      const cmapsDir = resolvePackagedAsset('node_modules/pdfjs-dist/cmaps');
+
       // Load through PDF.js
       const uint8Data = new Uint8Array(pdfBytes);
       loadingTask = getDocument({
         data: uint8Data,
         useSystemFonts: true,
-        stopAtErrors: false
+        stopAtErrors: false,
+        ...(standardFontsDir ? { standardFontDataUrl: `${standardFontsDir.replace(/\\/g, '/')}/` } : {}),
+        ...(cmapsDir ? { cMapUrl: `${cmapsDir.replace(/\\/g, '/')}/`, cMapPacked: true } : {})
       });
 
       let pdfDoc: any;

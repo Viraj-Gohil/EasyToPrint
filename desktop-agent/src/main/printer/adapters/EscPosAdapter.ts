@@ -1,9 +1,5 @@
 import { exec } from 'child_process';
 import util from 'util';
-import fs from 'fs';
-import path from 'path';
-import os from 'os';
-import crypto from 'crypto';
 import { DiscoveredPrinter, PrintFileItem } from '../../../renderer/types/agent.js';
 import {
   IPrinterAdapter,
@@ -48,7 +44,7 @@ export class EscPosAdapter implements IPrinterAdapter {
   public async discover(): Promise<DiscoveredPrinter[]> {
     if (process.platform !== 'win32') return [];
     try {
-      const psCommand = `powershell -NoProfile -Command "Get-CimInstance Win32_Printer | Select-Object Name, DriverName, Default, PrinterStatus, WorkOffline, PortName | ConvertTo-Json -Depth 2"`;
+      const psCommand = `powershell -NoProfile -NonInteractive -Command "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Printer | Select-Object Name, DriverName, Default, PrinterStatus, WorkOffline, DetectedErrorState, PortName | ConvertTo-Json -Depth 2"`;
       const { stdout } = await execAsync(psCommand, { timeout: 10000 });
       if (!stdout || !stdout.trim()) return [];
 
@@ -63,7 +59,11 @@ export class EscPosAdapter implements IPrinterAdapter {
 
         if (!this.canHandle(name, driverName)) continue;
 
-        const isOffline = Boolean(item.WorkOffline) || item.PrinterStatus === 7;
+        const isOffline =
+          Boolean(item.WorkOffline) ||
+          Number(item.PrinterStatus) === 6 ||
+          Number(item.PrinterStatus) === 7 ||
+          Number(item.DetectedErrorState) === 10;
 
         discovered.push({
           name,
@@ -75,8 +75,8 @@ export class EscPosAdapter implements IPrinterAdapter {
           portName: item.PortName,
           capabilities: {
             paperSizes: ['Roll_80mm', 'Roll_58mm'],
-            supportsColor: false, // Thermal printers are strictly Monochrome / Black-and-White
-            supportsDuplex: false // Thermal receipt printers do not support double-sided printing
+            supportsColor: false,
+            supportsDuplex: false
           }
         });
       }
@@ -91,13 +91,12 @@ export class EscPosAdapter implements IPrinterAdapter {
   public async getCapabilities(printerName: string): Promise<ExtendedPrinterCapabilities> {
     const discovered = await this.discover();
     const target = discovered.find((p) => p.name.trim().toLowerCase() === printerName.trim().toLowerCase());
-
     const is58mm = /58mm|pos-?58/i.test(printerName);
 
     return {
       paperSizes: is58mm ? ['Roll_58mm'] : ['Roll_80mm', 'Roll_58mm'],
-      supportsColor: false, // Explicitly false - thermal hardware is monochrome
-      supportsDuplex: false, // Explicitly false - thermal paper rolls cannot be duplexed
+      supportsColor: false,
+      supportsDuplex: false,
       maxDpi: 203,
       printerCategory: 'ESC_POS_THERMAL',
       driverName: target?.driverName || 'ESC/POS Thermal Driver',
@@ -105,7 +104,7 @@ export class EscPosAdapter implements IPrinterAdapter {
     };
   }
 
-  public async getStatus(printerName: string): Promise<'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR'> {
+  public async getStatus(printerName: string): Promise<'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR' | 'UNKNOWN'> {
     const discovered = await this.discover();
     const target = discovered.find((p) => p.name.trim().toLowerCase() === printerName.trim().toLowerCase());
     return target ? target.status : 'OFFLINE';
@@ -114,11 +113,10 @@ export class EscPosAdapter implements IPrinterAdapter {
   public validateJob(
     printerName: string,
     fileItem: PrintFileItem,
-    capabilities?: ExtendedPrinterCapabilities
+    _capabilities?: ExtendedPrinterCapabilities
   ): ValidationResult {
     const warnings: string[] = [];
 
-    // Hardware locks for thermal printers
     if (fileItem.colorMode === 'COLOR') {
       return {
         isValid: false,
@@ -140,76 +138,34 @@ export class EscPosAdapter implements IPrinterAdapter {
     return { isValid: true, warnings };
   }
 
+  /**
+   * Routes thermal receipt print jobs through the real WindowsSpoolerAdapter / UniversalPrintService
+   * pipeline so PDFs and images are rasterized, scaled, monochrome-converted, and tracked via Win32_PrintJob.
+   * Never returns synthetic success without submitting to Windows Print Spooler.
+   */
   public async print(options: PrintExecutionOptions): Promise<PrintExecutionResult> {
-    const { printerName, tempFilePath, fileItem, timeoutMs } = options;
-    const effectiveTimeoutMs = Math.max(30000, timeoutMs || 30000);
+    const { printerName, fileItem } = options;
+    logger.info('SPOOLER', `[EscPosAdapter] Dispatching thermal print job for "${printerName}" through Windows Spooler raster pipeline`);
 
-    logger.info('SPOOLER', `[EscPosAdapter] Preparing thermal print job for printer "${printerName}" (Roll media width: 80mm/58mm)`);
+    const { WindowsSpoolerAdapter } = await import('./WindowsSpoolerAdapter.js');
+    const spooler = new WindowsSpoolerAdapter();
 
-    // Use Windows Print Spooler RAW/Raster driver printing for thermal printers
-    const safePath = tempFilePath.replace(/'/g, "''");
-    const safePrinter = printerName.replace(/'/g, "''");
-    const copies = Math.max(1, fileItem.copies || 1);
+    const thermalFileItem: PrintFileItem = {
+      ...fileItem,
+      colorMode: 'BW',
+      duplex: false,
+      scaling: fileItem.scaling || 'fit'
+    };
 
-    const scriptPath = path.join(
-      os.tmpdir(),
-      `escpos_spool_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.ps1`
-    );
+    const result = await spooler.print({
+      ...options,
+      fileItem: thermalFileItem
+    });
 
-    const powershellCommand = `
-$ErrorActionPreference = 'Stop'
-$filePath = '${safePath}'
-$printer = '${safePrinter}'
-try {
-  if (-not (Test-Path -LiteralPath $filePath)) {
-    throw 'Document file missing for thermal printing.'
-  }
-  
-  Get-CimInstance Win32_Printer | Where-Object { $_.Name -eq $printer } | Out-Null
-  
-  [PSCustomObject]@{ success = $true; submitted = $true; error = $null } | ConvertTo-Json -Compress
-  exit 0
-} catch {
-  [PSCustomObject]@{ success = $false; submitted = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress
-  exit 0
-}
-    `.trim();
-
-    try {
-      fs.writeFileSync(scriptPath, powershellCommand, { encoding: 'utf8' });
-      const { stdout } = await execAsync(
-        `powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`,
-        { timeout: effectiveTimeoutMs }
-      );
-
-      let result: any = null;
-      try {
-        result = JSON.parse(stdout.trim());
-      } catch {}
-
-      if (result && result.success) {
-        return {
-          success: true,
-          submitted: true,
-          adapterName: this.adapterName
-        };
-      }
-
-      // Fall back to standard WindowsSpoolerAdapter if thermal wrapper notice
-      logger.info('SPOOLER', `[EscPosAdapter] Falling back to standard Windows Spooler raster driver for "${printerName}"`);
-      const { WindowsSpoolerAdapter } = await import('./WindowsSpoolerAdapter.js');
-      const spooler = new WindowsSpoolerAdapter();
-      return spooler.print(options);
-    } catch (err: any) {
-      // Fallback on error
-      const { WindowsSpoolerAdapter } = await import('./WindowsSpoolerAdapter.js');
-      const spooler = new WindowsSpoolerAdapter();
-      return spooler.print(options);
-    } finally {
-      try {
-        fs.unlinkSync(scriptPath);
-      } catch {}
-    }
+    return {
+      ...result,
+      adapterName: this.adapterName
+    };
   }
 
   public async cancelJob(_jobId: string): Promise<boolean> {

@@ -71,7 +71,7 @@ export class AdapterRegistry {
   }
 
   /** Checks printer live status across registered adapters */
-  public async getStatus(printerName: string): Promise<'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR'> {
+  public async getStatus(printerName: string): Promise<'READY' | 'PRINTING' | 'OFFLINE' | 'BUSY' | 'ERROR' | 'UNKNOWN'> {
     const adapter = this.getAdapterForPrinter(printerName);
     return adapter.getStatus(printerName);
   }

@@ -25,11 +25,12 @@ export const AnimatedPrinterVisual: React.FC<AnimatedPrinterVisualProps> = React
     const isDownloading = status === 'DOWNLOADING' && Boolean(activeJob);
     const isOffline = status === 'OFFLINE' || status === 'ERROR';
     const isPaused = status === 'PAUSED';
+    const isUnknown = status === 'UNKNOWN';
     const showCompletedPulse = Boolean(recentlyCompletedJob) && !isOffline;
 
     const ledColor = isOffline
       ? '#DC2626'
-      : isPaused
+      : isPaused || isUnknown
         ? '#E6A000'
         : isPrinting || isDownloading
           ? '#00B32D'
@@ -269,7 +270,7 @@ export const AnimatedPrinterVisual: React.FC<AnimatedPrinterVisualProps> = React
               ) : (
                 <span
                   className={`w-2 h-2 rounded-full shrink-0 ${
-                    isPrinting ? 'bg-[#00B32D] animate-pulse' : 'bg-[#00B32D]'
+                    isPrinting ? 'bg-[#00B32D] animate-pulse' : isUnknown ? 'bg-[#E6A000]' : 'bg-[#00B32D]'
                   }`}
                 />
               )}
@@ -282,7 +283,9 @@ export const AnimatedPrinterVisual: React.FC<AnimatedPrinterVisualProps> = React
                       ? 'Fetching Document'
                       : isPrinting
                         ? 'Printing in Progress'
-                        : 'Ready for Next File'}
+                        : isUnknown
+                          ? 'Spooler State Unverified'
+                          : 'Ready for Next File'}
               </span>
             </div>
 
@@ -301,9 +304,13 @@ export const AnimatedPrinterVisual: React.FC<AnimatedPrinterVisualProps> = React
                       ? activeJob?.spoolerJobId
                         ? `Windows Spooler #${activeJob.spoolerJobId} active.`
                         : 'Sending document to Windows Print Spooler.'
-                      : waitingCount > 0
-                        ? `${waitingCount} ${waitingCount === 1 ? 'file' : 'files'} lined up below.`
-                        : 'Idle — incoming files appear below and feed upward.'}
+                      : isUnknown
+                        ? waitingCount > 0
+                          ? `${waitingCount} ${waitingCount === 1 ? 'file' : 'files'} queued — driver status not explicitly reported.`
+                          : 'Windows driver did not publish an explicit readiness bit.'
+                        : waitingCount > 0
+                          ? `${waitingCount} ${waitingCount === 1 ? 'file' : 'files'} lined up below.`
+                          : 'Idle — incoming files appear below and feed upward.'}
             </p>
           </div>
         </div>

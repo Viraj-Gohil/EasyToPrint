@@ -609,12 +609,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   </div>
                   <span
                     className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                      p.isOnline
+                      p.status === 'UNKNOWN'
+                        ? 'bg-[#F0F4F1] text-[#646B65] border-[#E1E7E1] dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                        : p.isOnline
                         ? 'bg-[#E8F8EC] text-[#008F25] border-[#BCEAC4] dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
                         : 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA] dark:bg-red-950/40 dark:text-red-300 dark:border-red-800'
                     }`}
                   >
-                    {p.isOnline ? 'Online' : 'Offline'}
+                    {p.status === 'UNKNOWN' ? 'Unknown' : p.isOnline ? 'Online' : 'Offline'}
                   </span>
                 </div>
               ))}

@@ -1,12 +1,13 @@
 import fs from 'fs';
 import path from 'path';
 import { localVault } from '../storage/LocalDataVault.js';
-import { getTempSpoolDir } from '../storage/AppPaths.js';
+import { getTempSpoolDir, getTempPdfCacheDir } from '../storage/AppPaths.js';
 import { logger } from '../logger/AgentLogger.js';
 
 export class CrashRecoveryManager {
   /**
    * Scans local vault for jobs left in intermediate states during an unexpected shutdown
+   * and immediately purges interrupted `.part` downloads and stale temporary files.
    */
   public static performStartupRecovery(): void {
     logger.info('RECOVERY', 'Running system startup check & recovery audit...');
@@ -18,7 +19,7 @@ export class CrashRecoveryManager {
       if (job.printStatus === 'DOWNLOADING') {
         logger.warn('RECOVERY', `Job ${job.id} download was interrupted; it will be reset with the backend after authentication.`);
         pendingDownloadRecoveryCount++;
-      } else if (job.printStatus === 'PRINTING') {
+      } else if (job.printStatus === 'PRINTING' || job.printStatus === 'SUBMITTED_TO_SPOOLER') {
         logger.warn('RECOVERY', `Job ${job.id} was interrupted during printing and requires operator confirmation.`);
         job.printStatus = 'MANUAL_ATTENTION';
         job.retrySafe = false;
@@ -31,7 +32,7 @@ export class CrashRecoveryManager {
 
     if (pendingDownloadRecoveryCount === 0 && attentionCount === 0) {
       logger.info('RECOVERY', 'No interrupted jobs detected. Queue integrity verified clean.');
-    } else if (pendingDownloadRecoveryCount > 0 || attentionCount > 0) {
+    } else {
       if (pendingDownloadRecoveryCount > 0) {
         logger.info('RECOVERY', `${pendingDownloadRecoveryCount} interrupted download(s) are waiting for backend queue recovery.`);
       }
@@ -40,32 +41,67 @@ export class CrashRecoveryManager {
       }
     }
 
-    // Clean up old temporary spool files
     this.cleanStaleSpoolFiles();
   }
 
-  private static cleanStaleSpoolFiles(): void {
+  public static cleanStaleSpoolFiles(now = Date.now()): { removedPartFiles: number; removedStaleFiles: number } {
+    let removedPartFiles = 0;
+    let removedStaleFiles = 0;
+    const maxSpoolAgeMs = 24 * 60 * 60 * 1000; // 24 hours
+    const maxCacheAgeMs = 72 * 60 * 60 * 1000; // 72 hours
+
     try {
       const spoolDir = getTempSpoolDir();
       if (fs.existsSync(spoolDir)) {
-        const files = fs.readdirSync(spoolDir);
-        const now = Date.now();
-        const maxAge = 24 * 60 * 60 * 1000; // 24 hours
-
-        for (const file of files) {
+        for (const file of fs.readdirSync(spoolDir)) {
           const filePath = path.join(spoolDir, file);
-          const stat = fs.statSync(filePath);
-          if (now - stat.mtimeMs > maxAge) {
-            if (stat.isDirectory()) {
-              fs.rmSync(filePath, { recursive: true, force: true });
-            } else {
-              fs.unlinkSync(filePath);
+          try {
+            const stat = fs.statSync(filePath);
+            // Always clean up incomplete `.part` partial downloads immediately on startup
+            if (file.endsWith('.part')) {
+              if (stat.isFile()) {
+                fs.unlinkSync(filePath);
+                removedPartFiles++;
+              }
+              continue;
             }
-          }
+            if (now - stat.mtimeMs > maxSpoolAgeMs) {
+              if (stat.isDirectory()) {
+                fs.rmSync(filePath, { recursive: true, force: true });
+              } else {
+                fs.unlinkSync(filePath);
+              }
+              removedStaleFiles++;
+            }
+          } catch {}
         }
       }
-    } catch {
-      // Ignore cleanup error
+    } catch {}
+
+    try {
+      const cacheDir = getTempPdfCacheDir();
+      if (fs.existsSync(cacheDir)) {
+        for (const file of fs.readdirSync(cacheDir)) {
+          const filePath = path.join(cacheDir, file);
+          try {
+            const stat = fs.statSync(filePath);
+            if (now - stat.mtimeMs > maxCacheAgeMs) {
+              if (stat.isDirectory()) {
+                fs.rmSync(filePath, { recursive: true, force: true });
+              } else {
+                fs.unlinkSync(filePath);
+              }
+              removedStaleFiles++;
+            }
+          } catch {}
+        }
+      }
+    } catch {}
+
+    if (removedPartFiles > 0 || removedStaleFiles > 0) {
+      logger.info('RECOVERY', `Spool & cache cleanup removed ${removedPartFiles} orphaned .part file(s) and ${removedStaleFiles} expired temp artifact(s).`);
     }
+
+    return { removedPartFiles, removedStaleFiles };
   }
 }

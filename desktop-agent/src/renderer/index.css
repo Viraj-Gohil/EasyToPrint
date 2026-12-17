@@ -117,11 +117,11 @@
   --bg-active: #233762;
   --bg-input: #0F172A;
 
-  --color-primary: #3B82F6;
-  --color-primary-hover: #2563EB;
-  --color-primary-active: #1D4ED8;
-  --color-primary-light: rgba(59, 130, 246, 0.15);
-  --color-primary-border: rgba(59, 130, 246, 0.35);
+  --color-primary: #00B52D;
+  --color-primary-hover: #008F25;
+  --color-primary-active: #00731E;
+  --color-primary-light: rgba(0, 181, 45, 0.16);
+  --color-primary-border: rgba(0, 181, 45, 0.35);
 
   --text-primary: #F8FAFC;
   --text-heading: #F8FAFC;
@@ -134,8 +134,8 @@
   --border-default: #1E293B;
   --border-subtle: #192542;
   --border-strong: #334155;
-  --border-focus: #3B82F6;
-  --ring-focus: rgba(59, 130, 246, 0.28);
+  --border-focus: #00B52D;
+  --ring-focus: rgba(0, 181, 45, 0.25);
 
   --status-success-bg: rgba(16, 185, 129, 0.14);
   --status-success-text: #34D399;
@@ -153,9 +153,9 @@
   --status-info-text: #38BDF8;
   --status-info-border: rgba(2, 132, 199, 0.3);
 
-  --status-blue-bg: rgba(59, 130, 246, 0.15);
-  --status-blue-text: #60A5FA;
-  --status-blue-border: rgba(59, 130, 246, 0.3);
+  --status-blue-bg: rgba(0, 181, 45, 0.15);
+  --status-blue-text: #34D399;
+  --status-blue-border: rgba(0, 181, 45, 0.32);
 
   --shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.3);
   --shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.4);
@@ -242,7 +242,7 @@
   transform: translateY(-1px);
 }
 
-/* Primary Button (Royal Blue: #2563EB) */
+/* Primary Button (EasyToPrint Green: #00B52D) */
 .primary-button {
   display: inline-flex;
   align-items: center;
@@ -256,13 +256,13 @@
   background-color: var(--color-primary);
   color: #FFFFFF !important;
   border: 1px solid transparent;
-  box-shadow: 0 1px 2px 0 rgba(37, 99, 235, 0.25);
+  box-shadow: 0 1px 2px 0 rgba(0, 181, 45, 0.22);
   transition: all var(--transition-fast);
 }
 
 .primary-button:hover:not(:disabled) {
   background-color: var(--color-primary-hover);
-  box-shadow: 0 3px 8px 0 rgba(37, 99, 235, 0.32);
+  box-shadow: 0 3px 8px 0 rgba(0, 181, 45, 0.3);
 }
 
 .primary-button:active:not(:disabled) {
@@ -715,7 +715,7 @@ input[readonly] {
   border-radius: var(--radius-lg);
   background-color: var(--color-primary);
   color: #FFFFFF;
-  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
+  box-shadow: 0 2px 6px rgba(0, 181, 45, 0.25);
 }
 
 .setup-brand-name {

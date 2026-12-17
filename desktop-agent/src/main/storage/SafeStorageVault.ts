@@ -47,7 +47,7 @@ export class SafeStorageVault {
   public runEncryptionDiagnostic(): { success: boolean; backend: string; error?: string } {
     const backend = this.getSelectedStorageBackend();
     try {
-      const testSecret = 'printflow_diagnostic_test_token_123';
+      const testSecret = 'easytoprint_diagnostic_test_token_123';
       const encrypted = this.encryptSecret(testSecret);
       const decrypted = this.decryptSecret(encrypted);
       if (decrypted !== testSecret) {
@@ -99,18 +99,8 @@ export class SafeStorageVault {
           const base64Data = cipherText.replace('dpapi:', '');
           const buffer = Buffer.from(base64Data, 'base64');
           return safeStorage.decryptString(buffer);
-        } else {
-          // Fallback decryption attempt if machine fingerprint matches or safeStorage is tested in test environments
-          const machineFingerprint = `${os.hostname()}_${os.platform()}_${os.arch()}_PrintFlowVault`;
-          const fallbackKey = crypto.createHash('sha256').update(machineFingerprint).digest();
-          try {
-            const base64Data = cipherText.replace('dpapi:', '');
-            const buffer = Buffer.from(base64Data, 'base64');
-            // If it was actually encrypted via safeStorage in a previous session where DPAPI was active, but now DPAPI is unavailable,
-            // we log the error or return empty rather than crashing.
-          } catch {}
-          throw new Error('OS DPAPI credential decryption is unavailable in current runtime environment.');
         }
+        throw new Error('OS DPAPI credential decryption is unavailable in current runtime environment.');
       }
 
       if (cipherText.startsWith('aes:')) {

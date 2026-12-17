@@ -1,6 +1,6 @@
 /**
  * JobQueueManager: Per-printer FIFO queues for physical Windows printers.
- * Runtime queue begins empty; authoritative jobs are reconciled from Neon on startup.
+ * Runtime queue reconciles with authoritative Supabase PostgreSQL backend state on startup.
  */
 import fs from 'fs';
 import { PrintJobItem, PrinterQueueState, PrinterQueueItem, PlanEntitlements, DiscoveredPrinter } from '../../renderer/types/agent.js';
@@ -18,6 +18,7 @@ export class JobQueueManager {
   private printerProcessing = new Map<string, boolean>(); // printerName -> isProcessing
   private printerPaused = new Map<string, boolean>(); // printerName -> isPaused
   private physicalDeviceProcessing = new Map<string, string>(); // physicalDeviceId -> jobId
+  private inFlightJobIds = new Set<string>();
   private onJobUpdateListener?: (job: PrintJobItem) => void;
   private onQueueStateChangeListener?: (queues: PrinterQueueState[]) => void;
   private activeDownloadsCount = 0;
@@ -249,14 +250,14 @@ export class JobQueueManager {
       const lastCompletedJob = printerCompletedJobs[0];
       const snapshotNow = new Date().toISOString();
 
-      let status: 'READY' | 'PRINTING' | 'OFFLINE' | 'PAUSED' | 'BUSY' | 'ERROR' = 'READY';
+      let status: 'READY' | 'PRINTING' | 'OFFLINE' | 'PAUSED' | 'BUSY' | 'ERROR' | 'UNKNOWN' = 'READY';
       if (!printer.isOnline || printer.status === 'OFFLINE') {
         status = 'OFFLINE';
       } else if (isPaused) {
         status = 'PAUSED';
       } else if (currentJob) {
         status = 'PRINTING';
-      } else if (printer.status === 'BUSY' || printer.status === 'ERROR') {
+      } else if (printer.status === 'BUSY' || printer.status === 'ERROR' || printer.status === 'UNKNOWN') {
         status = printer.status;
       }
 
@@ -310,12 +311,24 @@ export class JobQueueManager {
   }
 
   public enqueueJob(job: PrintJobItem): void {
-    const existing = this.activeJobs.get(job.id);
-    if (!existing || existing.printStatus !== 'COMPLETED') {
-      this.activeJobs.set(job.id, job);
-      this.notify(job);
-      void this.dispatchQueue();
+    const existing = this.activeJobs.get(job.id) || localVault.getJob(job.id);
+    const protectedStatuses = new Set([
+      'DOWNLOADING',
+      'PRINTING',
+      'SUBMITTED_TO_SPOOLER',
+      'COMPLETED',
+      'CANCELLED',
+      'AWAITING_RECONCILIATION',
+      'REQUIRES_ATTENTION',
+      'MANUAL_ATTENTION'
+    ]);
+    if (existing && (protectedStatuses.has(existing.printStatus) || Boolean(existing.spoolSubmittedAt))) {
+      return;
     }
+
+    this.activeJobs.set(job.id, job);
+    this.notify(job);
+    void this.dispatchQueue();
   }
 
   public enqueueJobs(jobs: PrintJobItem[]): void {
@@ -550,6 +563,28 @@ export class JobQueueManager {
   }
 
   private async executeJobProcessing(job: PrintJobItem, printerName: string): Promise<void> {
+    if (this.inFlightJobIds.has(job.id)) {
+      logger.warn('QUEUE', `Duplicate dispatch blocked for already active job ${job.id}.`);
+      return;
+    }
+
+    const persistedBeforeStart = localVault.getJob(job.id);
+    if (
+      persistedBeforeStart &&
+      (persistedBeforeStart.spoolSubmittedAt ||
+        ['COMPLETED', 'CANCELLED', 'SUBMITTED_TO_SPOOLER', 'AWAITING_RECONCILIATION', 'MANUAL_ATTENTION', 'REQUIRES_ATTENTION'].includes(
+          persistedBeforeStart.printStatus
+        ))
+    ) {
+      logger.warn(
+        'QUEUE',
+        `Duplicate-print prevention skipped job ${job.id} (already ${persistedBeforeStart.printStatus}).`
+      );
+      this.activeJobs.delete(job.id);
+      return;
+    }
+
+    this.inFlightJobIds.add(job.id);
     logger.info('AGENT', `Starting processing for print order ${job.id} on printer "${printerName}"`);
     const tempFilePaths: string[] = [];
     let spoolAttempted = false;
@@ -563,12 +598,19 @@ export class JobQueueManager {
     this.physicalDeviceProcessing.set(physicalId, job.id);
 
     try {
-      // 1. Claim on cloud backend atomically if not already claimed
+      // 1. Claim on cloud backend atomically before downloading or printing
       if (job.printStatus === 'QUEUED' || job.printStatus === 'ASSIGNED') {
         const claimResult = await this.apiClient.claimJob(job.id);
         if (!claimResult.success) {
           logger.warn('AGENT', `Could not claim job ${job.id} from cloud: ${claimResult.error}`);
           this.activeJobs.delete(job.id);
+          // If backend explicitly says job is already claimed/completed/gone (409/404) and was never spooled here, clear stale QUEUED entry
+          if (claimResult.httpStatus && [404, 409].includes(claimResult.httpStatus) && !persistedBeforeStart?.spoolSubmittedAt) {
+            job.printStatus = 'CANCELLED';
+            job.errorMessage = claimResult.error || `Backend claim rejected (HTTP ${claimResult.httpStatus}).`;
+            job.updatedAt = new Date().toISOString();
+            this.notify(job);
+          }
           return;
         }
         if (claimResult.job) Object.assign(job, claimResult.job);
@@ -794,6 +836,7 @@ export class JobQueueManager {
         this.activeJobs.delete(job.id); // Prevent re-execution loop
       }
     } finally {
+      this.inFlightJobIds.delete(job.id);
       if (this.physicalDeviceProcessing.get(physicalId) === job.id) {
         this.physicalDeviceProcessing.delete(physicalId);
       }

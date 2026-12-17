@@ -74,7 +74,10 @@ export function normalizeAgentServerUrl(rawUrl: unknown): string {
   }
 
   let trimmed = stripTrailingApiPath(rawUrl.trim());
-  if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !/^https?:\/\//i.test(trimmed)) {
+    return fallback;
+  }
+  if (!/^https?:\/\//i.test(trimmed)) {
     trimmed = `https://${trimmed}`;
   }
 

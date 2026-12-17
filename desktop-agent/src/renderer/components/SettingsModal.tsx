@@ -439,6 +439,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <span>Disconnect Agent from this PC</span>
             </button>
           </div>
+
+          {showDisconnectConfirm && (
+            <div className="p-4 rounded-xl bg-[#FEF2F2] dark:bg-red-950/30 border border-[#FECACA] dark:border-red-900 space-y-3 text-center">
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-[#111111] dark:text-white">
+                  Disconnect EasyToPrint Agent?
+                </h3>
+                <p className="text-[11.5px] text-[#646B65] dark:text-slate-300 leading-relaxed">
+                  Disconnecting stops automatic printing on this PC and releases the active station assignment.
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowDisconnectConfirm(false)}
+                  disabled={isDisconnecting}
+                  className="secondary-button flex-1 !min-h-[34px] !text-xs cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDisconnectConfirm}
+                  disabled={isDisconnecting}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-[#DC2626] hover:bg-[#B91C1C] text-white transition-colors cursor-pointer flex-1"
+                >
+                  {isDisconnecting ? 'Disconnecting...' : 'Yes, Disconnect'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );

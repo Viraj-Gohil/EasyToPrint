@@ -1,5 +1,6 @@
 import { exec } from 'child_process';
 import util from 'util';
+import { createRequire } from 'module';
 import {
   HardwareCapabilities,
   HardwarePaperSize,
@@ -8,6 +9,25 @@ import {
 import { logger } from '../../logger/AgentLogger.js';
 
 const execAsync = util.promisify(exec);
+const require = createRequire(import.meta.url);
+
+function isPackagedProductionBuild(): boolean {
+  if (process.env.NODE_ENV === 'production') {
+    return true;
+  }
+  try {
+    return Boolean(require('electron')?.app?.isPackaged);
+  } catch {
+    return false;
+  }
+}
+
+function canUseSimulatedCapabilities(): boolean {
+  if (isPackagedProductionBuild()) {
+    return false;
+  }
+  return process.env.NODE_ENV === 'test' || process.env.EASYTOPRINT_ALLOW_SIMULATED_PRINTERS === 'true';
+}
 
 // Standard Paper Dimensions in Millimeters for standard well-known sizes
 const STANDARD_PAPER_DIMENSIONS_MM: Record<string, { width: number; height: number }> = {
@@ -159,8 +179,10 @@ try {
     const now = new Date().toISOString();
 
     if (process.platform !== 'win32') {
-      // Clean non-Windows fallback for test environments or headless verification
-      return this.generateSimulatedCapabilities(printerName, fallbackDriverName, fallbackPortName, now);
+      if (canUseSimulatedCapabilities()) {
+        return this.generateSimulatedCapabilities(printerName, fallbackDriverName, fallbackPortName, now);
+      }
+      return this.generateConservativeCapabilities(printerName, fallbackDriverName, fallbackPortName, now);
     }
 
     try {
@@ -408,6 +430,9 @@ try {
     portName?: string,
     timestamp = new Date().toISOString()
   ): HardwareCapabilities {
+    if (!canUseSimulatedCapabilities()) {
+      return this.generateConservativeCapabilities(printerName, driverName, portName, timestamp);
+    }
     const isColor = /color|cmyk|photo|deskjet|inkjet/i.test(`${printerName} ${driverName || ''}`);
     const isDuplex = /duplex|dn|dw|mfp/i.test(`${printerName} ${driverName || ''}`);
     const isA3 = /a3|tabloid|wide/i.test(`${printerName} ${driverName || ''}`);

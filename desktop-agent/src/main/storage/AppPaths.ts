@@ -43,6 +43,7 @@ export function loadBundledEnv(): { loadedFrom: string | null } {
     ? [
         path.join(resourcesPath, '.env'),
         path.join(resourcesPath, 'config.env'),
+        path.join(resourcesPath, '.env.defaults'),
         path.join(resourcesPath, 'app.asar.unpacked', '.env'),
         path.resolve(__dirname, '../../.env'),
         path.resolve(__dirname, '../../../.env')
@@ -107,7 +108,7 @@ export function loadBundledEnv(): { loadedFrom: string | null } {
 }
 
 /**
- * Returns a guaranteed writable userData directory (%APPDATA%\Print Agent on Windows).
+ * Returns a guaranteed writable userData directory (%APPDATA%\EasyToPrint on Windows).
  * Never returns process.cwd() or __dirname so installed Windows .exe inside C:\Program Files
  * never encounters EPERM / Access Denied errors.
  */
@@ -127,7 +128,7 @@ export function getUserDataDir(): string {
       (process.platform === 'win32'
         ? path.join(os.homedir(), 'AppData', 'Roaming')
         : path.join(os.homedir(), '.config'));
-    basePath = path.join(appDataRoot, 'Print Agent');
+    basePath = path.join(appDataRoot, 'EasyToPrint');
   }
 
   try {
@@ -136,7 +137,7 @@ export function getUserDataDir(): string {
     }
   } catch {
     // Fallback to OS temp dir if APPDATA is somehow restricted
-    basePath = path.join(os.tmpdir(), 'PrintAgent_UserData');
+    basePath = path.join(os.tmpdir(), 'EasyToPrint_UserData');
     try {
       fs.mkdirSync(basePath, { recursive: true });
     } catch {}
@@ -162,7 +163,7 @@ export function getWritableTempRoot(): string {
  * Returns the isolated temporary print spool directory inside %TEMP%.
  */
 export function getTempSpoolDir(): string {
-  const dir = path.join(getWritableTempRoot(), 'PrintFlow_Spool');
+  const dir = path.join(getWritableTempRoot(), 'EasyToPrint_Spool');
   try {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -175,7 +176,7 @@ export function getTempSpoolDir(): string {
  * Returns the isolated temporary PDF page render cache directory inside %TEMP%.
  */
 export function getTempPdfCacheDir(): string {
-  const dir = path.join(getWritableTempRoot(), 'PrintFlow_Cache', 'pdf_pages');
+  const dir = path.join(getWritableTempRoot(), 'EasyToPrint_Cache', 'pdf_pages');
   try {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -185,7 +186,7 @@ export function getTempPdfCacheDir(): string {
 }
 
 /**
- * Returns the writable logs directory inside userData (%APPDATA%\Print Agent\logs).
+ * Returns the writable logs directory inside userData (%APPDATA%\EasyToPrint\logs).
  */
 export function getLogsDir(): string {
   const dir = path.join(getUserDataDir(), 'logs');
@@ -198,14 +199,14 @@ export function getLogsDir(): string {
 }
 
 /**
- * Returns the path to error.log inside userData (%APPDATA%\Print Agent\error.log).
+ * Returns the path to error.log inside userData (%APPDATA%\EasyToPrint\error.log).
  */
 export function getErrorLogPath(): string {
   return path.join(getUserDataDir(), 'error.log');
 }
 
 /**
- * Writes uncaughtException / unhandledRejection or startup crash details to %APPDATA%\Print Agent\error.log.
+ * Writes uncaughtException / unhandledRejection or startup crash details to %APPDATA%\EasyToPrint\error.log.
  */
 export function writeCrashErrorLog(context: string, err: unknown): string {
   const timestamp = new Date().toISOString();

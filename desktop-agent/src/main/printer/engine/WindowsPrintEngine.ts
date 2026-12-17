@@ -63,6 +63,7 @@ export class WindowsPrintEngine {
 
     return `
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $submitted = $false
 $totalPages = 0
 $spoolerJobId = $null
@@ -71,7 +72,7 @@ try {
     Add-Type -AssemblyName System.Drawing
 
     $printerName = '${safePrinterName}'
-    $docName = 'PrintFlow_${safeJobId}'
+    $docName = 'EasyToPrint_${safeJobId}'
     $imagePaths = @(${pathsArrayString})
     $copies = ${copies}
     $isColor = ${isColor ? '$true' : '$false'}

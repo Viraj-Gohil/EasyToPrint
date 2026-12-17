@@ -27,7 +27,8 @@ fs.mkdirSync(publicAssetsDir, { recursive: true });
 
 const candidateSourcePaths = [
   path.join(buildDir, 'source-icon.png'),
-  path.resolve(rootDir, '..', 'public', 'assets', 'aistudio', 'EasyToPrint_Mint_Wave_App_Icon_f82e7e8d.png')
+  path.resolve(rootDir, '..', 'public', 'assets', 'aistudio', 'EasyToPrint_Mint_Wave_App_Icon_f82e7e8d.png'),
+  path.join(publicAssetsDir, 'icon.png')
 ];
 
 const sourceIconPath = candidateSourcePaths.find((candidate) => fs.existsSync(candidate));
