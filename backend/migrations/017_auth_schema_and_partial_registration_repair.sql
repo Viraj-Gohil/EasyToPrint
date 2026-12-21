@@ -35,13 +35,21 @@ BEGIN
   END IF;
 END $$;
 
--- 2. Ensure canonical Starter plan exists in public.plans (never overwrites existing plans)
+-- 2. Ensure public.plans and public.shops have required columns, and seed canonical Starter plan if missing
 DO $$
 BEGIN
   IF EXISTS (
     SELECT 1 FROM information_schema.tables
     WHERE table_schema = 'public' AND table_name = 'plans'
   ) THEN
+    ALTER TABLE public.plans
+      ADD COLUMN IF NOT EXISTS slug TEXT,
+      ADD COLUMN IF NOT EXISTS description TEXT,
+      ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'INR',
+      ADD COLUMN IF NOT EXISTS limits JSONB NOT NULL DEFAULT '{}'::jsonb,
+      ADD COLUMN IF NOT EXISTS is_public BOOLEAN NOT NULL DEFAULT true,
+      ADD COLUMN IF NOT EXISTS sort_order INT NOT NULL DEFAULT 1;
+
     INSERT INTO public.plans (
       id, name, slug, tagline, description, price_monthly, price_yearly, currency,
       features, limits, is_active, is_public, is_popular, sort_order
@@ -67,6 +75,15 @@ BEGIN
          OR LOWER(name) = 'starter'
          OR id = '00000000-0000-0000-0000-000000000001'::uuid
     );
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = 'public' AND table_name = 'shops'
+  ) THEN
+    ALTER TABLE public.shops
+      ADD COLUMN IF NOT EXISTS shop_code VARCHAR(16),
+      ADD COLUMN IF NOT EXISTS current_plan_id UUID REFERENCES public.plans(id);
   END IF;
 END $$;
 

@@ -1651,7 +1651,8 @@ app.post('/api/auth/register', createRateLimiter(8, 60_000, { bucketKey: 'auth-r
 
       const existing = await pool.query(
         `SELECT id FROM public.printflow_users 
-         WHERE LOWER(email) = $1 OR ($2 != '' AND phone IS NOT NULL AND REGEXP_REPLACE(phone, '[^0-9]', '', 'g') = $2) 
+         WHERE LOWER(TRIM(email)) = $1
+            OR ($2 != '' AND phone IS NOT NULL AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = $2) 
          LIMIT 1`,
         [cleanEmail, cleanPhone]
       );
@@ -1783,6 +1784,11 @@ app.post('/api/auth/register', createRateLimiter(8, 60_000, { bucketKey: 'auth-r
       }
       logger.error('[Auth] Failed to persist shop and user transactionally during registration', {
         email: maskEmailAddress(cleanEmail),
+        pgCode: dbErr?.code || null,
+        pgConstraint: dbErr?.constraint || null,
+        pgTable: dbErr?.table || null,
+        pgColumn: dbErr?.column || null,
+        pgMessage: dbErr?.message || null,
         error: deepRedact(dbErr)
       });
       return res.status(500).json({

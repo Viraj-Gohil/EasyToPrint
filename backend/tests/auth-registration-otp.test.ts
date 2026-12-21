@@ -13,7 +13,7 @@ test('resolveDefaultSubscriptionPlan resolves Starter trial plan and rejects emp
       if (params && params[0] === 'plan_starter') {
         return { rowCount: 0, rows: [] };
       }
-      if (sql.includes('WHERE is_active = true')) {
+      if (sql.includes('is_active')) {
         return {
           rowCount: 1,
           rows: [{ id: '00000000-0000-0000-0000-000000000001', name: 'Starter', trialDays: 7 }]

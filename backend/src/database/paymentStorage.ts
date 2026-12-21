@@ -5707,14 +5707,14 @@ export async function resolveDefaultSubscriptionPlan(
   const candidate = String(requestedPlanId || '').trim();
   if (candidate) {
     const requestedRes = await client.query(
-      `SELECT id::text AS id, name,
-              GREATEST(0, LEAST(30, COALESCE((limits->>'trialDays')::int, 7))) AS "trialDays"
-       FROM public.plans
-       WHERE is_active = true
+      `SELECT p.id::text AS id, p.name,
+              GREATEST(0, LEAST(30, COALESCE((to_jsonb(p)->'limits'->>'trialDays')::int, 7))) AS "trialDays"
+       FROM public.plans p
+       WHERE COALESCE(p.is_active, true) = true
          AND (
-           id::text = $1
-           OR LOWER(COALESCE(slug, '')) = LOWER($1)
-           OR LOWER(name) = LOWER($1)
+           p.id::text = $1
+           OR LOWER(COALESCE(to_jsonb(p)->>'slug', '')) = LOWER($1)
+           OR LOWER(p.name) = LOWER($1)
          )
        LIMIT 1`,
       [candidate]
@@ -5729,18 +5729,18 @@ export async function resolveDefaultSubscriptionPlan(
   }
 
   const defaultRes = await client.query(
-    `SELECT id::text AS id, name,
-            GREATEST(0, LEAST(30, COALESCE((limits->>'trialDays')::int, 7))) AS "trialDays"
-     FROM public.plans
-     WHERE is_active = true
+    `SELECT p.id::text AS id, p.name,
+            GREATEST(0, LEAST(30, COALESCE((to_jsonb(p)->'limits'->>'trialDays')::int, 7))) AS "trialDays"
+     FROM public.plans p
+     WHERE COALESCE(p.is_active, true) = true
      ORDER BY
        CASE
-         WHEN LOWER(COALESCE(slug, '')) IN ('starter', 'free', 'trial')
-           OR LOWER(name) IN ('starter', 'free', 'trial') THEN 0
+         WHEN LOWER(COALESCE(to_jsonb(p)->>'slug', '')) IN ('starter', 'free', 'trial')
+           OR LOWER(p.name) IN ('starter', 'free', 'trial') THEN 0
          ELSE 1
        END,
-       COALESCE(sort_order, 999) ASC,
-       price_monthly ASC
+       COALESCE((to_jsonb(p)->>'sort_order')::int, 999) ASC,
+       p.price_monthly ASC
      LIMIT 1`
   );
 
@@ -5772,7 +5772,7 @@ export async function persistNewShopAndUser(input: PersistShopUserInput): Promis
       assignedShopCode = await generateUniqueShopCode(client);
       (shop as any).shopCode = assignedShopCode;
     } catch {
-      assignedShopCode = '100001';
+      assignedShopCode = String(Math.floor(100000 + Math.random() * 900000));
       (shop as any).shopCode = assignedShopCode;
     }
   }
@@ -5888,14 +5888,17 @@ export async function persistNewShopAndUser(input: PersistShopUserInput): Promis
 
     const effectiveShopUuid = shopInsertRes.rows[0]?.id || shopUuid;
 
-    await client.query(`
+    const profileRes = await client.query(`
       INSERT INTO public.profiles (id, email, full_name, phone, role, created_at, updated_at)
       VALUES ($1, $2, $3, $4, 'SHOP_OWNER', NOW(), NOW())
       ON CONFLICT (email) DO UPDATE SET
         full_name = EXCLUDED.full_name,
         phone = EXCLUDED.phone,
         updated_at = NOW()
+      RETURNING id::text
     `, [userUuid, normalizedEmail, user.fullName, user.phone || '']);
+
+    const effectiveProfileUuid = profileRes.rows[0]?.id || userUuid;
 
     await client.query(`
       INSERT INTO public.printflow_shop_mappings (client_shop_id, neon_shop_id, updated_at)
@@ -5907,7 +5910,7 @@ export async function persistNewShopAndUser(input: PersistShopUserInput): Promis
       INSERT INTO public.shop_members (id, shop_id, user_id, role, created_at)
       VALUES (gen_random_uuid(), $1, $2, 'SHOP_OWNER', NOW())
       ON CONFLICT (shop_id, user_id) DO UPDATE SET role = EXCLUDED.role
-    `, [effectiveShopUuid, userUuid]);
+    `, [effectiveShopUuid, effectiveProfileUuid]);
 
     // 5. Insert default pricing rules into public.pricing_rules
     const VALID_PAPER_SIZES = new Set(['A4', 'A3', 'A5', 'Letter', 'Legal']);
