@@ -777,14 +777,14 @@ export async function initializePaymentTables(maxRetries = 3): Promise<void> {
 
         UPDATE public.plans
         SET slug = CASE
-          WHEN id = 'b001a111-0000-0000-0000-000000000001' THEN 'free-legacy'
-          WHEN id = 'b001a111-0000-0000-0000-000000000002' THEN 'basic-legacy'
-          WHEN id = 'b001a111-0000-0000-0000-000000000003' THEN 'pro-legacy'
-          WHEN id = 'b001a111-0000-0000-0000-000000000004' THEN 'enterprise-legacy'
-          WHEN id = 'plan_starter' THEN 'starter'
-          WHEN id = 'plan_growth' THEN 'growth'
-          WHEN id = 'plan_pro' THEN 'professional'
-          WHEN id = 'plan_enterprise' THEN 'enterprise'
+          WHEN id::text = 'b001a111-0000-0000-0000-000000000001' THEN 'free-legacy'
+          WHEN id::text = 'b001a111-0000-0000-0000-000000000002' THEN 'basic-legacy'
+          WHEN id::text = 'b001a111-0000-0000-0000-000000000003' THEN 'pro-legacy'
+          WHEN id::text = 'b001a111-0000-0000-0000-000000000004' THEN 'enterprise-legacy'
+          WHEN id::text = 'plan_starter' THEN 'starter'
+          WHEN id::text = 'plan_growth' THEN 'growth'
+          WHEN id::text = 'plan_pro' THEN 'professional'
+          WHEN id::text = 'plan_enterprise' THEN 'enterprise'
           ELSE LOWER(REGEXP_REPLACE(name, '[^a-zA-Z0-9]+', '-', 'g')) || '-' || SUBSTRING(REPLACE(id::text, '-', '') FROM 1 FOR 6)
         END
         WHERE slug IS NULL OR slug = '';
@@ -806,80 +806,131 @@ export async function initializePaymentTables(maxRetries = 3): Promise<void> {
 
         UPDATE public.plans
         SET is_public = false
-        WHERE id LIKE 'b001%' OR name LIKE '%legacy%';
+        WHERE id::text LIKE 'b001%' OR name LIKE '%legacy%';
 
         UPDATE public.plans
         SET sort_order = CASE
-          WHEN id = 'plan_starter' OR slug = 'starter' THEN 1
-          WHEN id = 'plan_growth' OR slug = 'growth' THEN 2
-          WHEN id = 'plan_pro' OR slug = 'professional' THEN 3
-          WHEN id = 'plan_enterprise' OR slug = 'enterprise' THEN 4
+          WHEN id::text = 'plan_starter' OR slug = 'starter' THEN 1
+          WHEN id::text = 'plan_growth' OR slug = 'growth' THEN 2
+          WHEN id::text = 'plan_pro' OR slug = 'professional' THEN 3
+          WHEN id::text = 'plan_enterprise' OR slug = 'enterprise' THEN 4
           ELSE sort_order
         END
-        WHERE id LIKE 'plan_%';
+        WHERE id::text LIKE 'plan_%' OR slug IN ('starter', 'growth', 'professional', 'enterprise');
 
         CREATE UNIQUE INDEX IF NOT EXISTS idx_plans_slug ON public.plans(slug);
         CREATE INDEX IF NOT EXISTS idx_plans_active_public_sort ON public.plans(is_active, is_public, sort_order ASC, price_monthly ASC);
 
-        -- Safe canonical seeding of plans ONLY if public.plans has no records
+        -- Safe canonical seeding of plans ONLY if public.plans has no records (handles both UUID and TEXT id columns)
         DO $$
+        DECLARE
+          v_plans_id_type TEXT;
         BEGIN
           IF NOT EXISTS (SELECT 1 FROM public.plans LIMIT 1) THEN
-            INSERT INTO public.plans (
-              id, name, slug, tagline, description, price_monthly, price_yearly, currency, features, limits, is_active, is_public, is_popular, sort_order
-            ) VALUES
-            (
-              'plan_starter',
-              'Free Starter',
-              'starter',
-              'Ideal for small or newly opened local copy shops',
-              'Entry-level plan for local xerox kiosks testing touchless QR ordering.',
-              0.00,
-              0.00,
-              'INR',
-              '["1 Connected Printer", "Up to 50 jobs/mo", "Email Support", "Direct UPI QR Payments"]'::jsonb,
-              '{"printerLimit": 1, "printLimitMonthly": 50, "storageLimitMb": 1024, "staffLimit": 2, "maxUploadSizeMb": 25, "fileRetentionHours": 48}'::jsonb,
-              true, true, false, 1
-            ),
-            (
-              'plan_growth',
-              'Growth',
-              'growth',
-              'For bustling college & market copy shops needing automation',
-              'Designed for independent high-traffic counters handling regular daily college and market footfall.',
-              499.00,
-              4990.00,
-              'INR',
-              '["3 Connected Printers", "Up to 500 jobs/mo", "Auto Print Spooling", "Priority WhatsApp Support"]'::jsonb,
-              '{"printerLimit": 3, "printLimitMonthly": 500, "storageLimitMb": 10240, "staffLimit": 2, "maxUploadSizeMb": 25, "fileRetentionHours": 48}'::jsonb,
-              true, true, true, 2
-            ),
-            (
-              'plan_pro',
-              'Professional',
-              'professional',
-              'High-volume commercial reprography & blueprint centers',
-              'Complete operational system with desktop agent auto-spooling and multi-device routing for busy print centers.',
-              999.00,
-              9990.00,
-              'INR',
-              '["10 Connected Printers", "Up to 2,000 jobs/mo", "Custom Shop Branding", "Multi-staff Accounts", "Dedicated Support"]'::jsonb,
-              '{"printerLimit": 10, "printLimitMonthly": 2000, "storageLimitMb": 51200, "staffLimit": 5, "maxUploadSizeMb": 40, "fileRetentionHours": 48}'::jsonb,
-              true, true, false, 3
-            ),
-            (
-              'plan_enterprise',
-              'Enterprise',
-              'enterprise',
-              'Multi-store print chains and large document service providers',
-              'Multi-branch document centers requiring custom limits, API routing, and dedicated account manager SLA.',
-              2499.00,
-              24990.00,
-              'INR',
-              '["Unlimited Printers", "Custom Job Limits", "Multi-Branch Routing", "API Access", "24/7 Phone SLA"]'::jsonb,
-              '{"printerLimit": 50, "printLimitMonthly": 10000, "storageLimitMb": 204800, "staffLimit": 10, "maxUploadSizeMb": 50, "fileRetentionHours": 48}'::jsonb,
-              true, true, false, 4
-            );
+            SELECT data_type INTO v_plans_id_type
+            FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'plans' AND column_name = 'id';
+
+            IF v_plans_id_type = 'uuid' THEN
+              INSERT INTO public.plans (
+                id, name, slug, tagline, description, price_monthly, price_yearly, currency, features, limits, is_active, is_public, is_popular, sort_order
+              ) VALUES
+              (
+                '00000000-0000-0000-0000-000000000001'::uuid,
+                'Starter',
+                'starter',
+                '7-Day Free Trial available · Perfect for single-printer kiosks',
+                'Entry-level tier for local xerox and copy counters with 1 printer and up to 500 print jobs/month.',
+                399.00,
+                3830.00,
+                'INR',
+                '["500 print jobs per billing period", "1 registered printer connection", "1 shop location", "7-Day Free Starter Trial"]'::jsonb,
+                '{"printerLimit": 1, "printLimitMonthly": 500, "storageLimitMb": 1024, "staffLimit": 1, "trialDays": 7, "maxUploadSizeMb": 25, "fileRetentionHours": 24}'::jsonb,
+                true, true, false, 1
+              ),
+              (
+                '00000000-0000-0000-0000-000000000002'::uuid,
+                'Growth',
+                'growth',
+                'Recommended for busy college & market photocopy shops',
+                'Designed for independent high-traffic counters handling regular daily college and market footfall.',
+                699.00,
+                6710.00,
+                'INR',
+                '["2,000 print jobs per billing period", "Up to 5 registered printer connections", "Priority queue management"]'::jsonb,
+                '{"printerLimit": 5, "printLimitMonthly": 2000, "storageLimitMb": 10240, "staffLimit": 3, "trialDays": 0, "maxUploadSizeMb": 25, "fileRetentionHours": 24}'::jsonb,
+                true, true, true, 2
+              ),
+              (
+                '00000000-0000-0000-0000-000000000003'::uuid,
+                'Business',
+                'business',
+                'High-volume commercial reprography & blueprint centers',
+                'Full enterprise print automation with smart load balancing and up to 10 printers.',
+                1499.00,
+                14390.00,
+                'INR',
+                '["5,000 print jobs per billing period", "Up to 10 registered printer connections", "Priority technical support"]'::jsonb,
+                '{"printerLimit": 10, "printLimitMonthly": 5000, "storageLimitMb": 51200, "staffLimit": 5, "trialDays": 0, "maxUploadSizeMb": 40, "fileRetentionHours": 24}'::jsonb,
+                true, true, false, 3
+              );
+            ELSE
+              INSERT INTO public.plans (
+                id, name, slug, tagline, description, price_monthly, price_yearly, currency, features, limits, is_active, is_public, is_popular, sort_order
+              ) VALUES
+              (
+                'plan_starter',
+                'Free Starter',
+                'starter',
+                'Ideal for small or newly opened local copy shops',
+                'Entry-level plan for local xerox kiosks testing touchless QR ordering.',
+                0.00,
+                0.00,
+                'INR',
+                '["1 Connected Printer", "Up to 50 jobs/mo", "Email Support", "Direct UPI QR Payments"]'::jsonb,
+                '{"printerLimit": 1, "printLimitMonthly": 50, "storageLimitMb": 1024, "staffLimit": 2, "trialDays": 7, "maxUploadSizeMb": 25, "fileRetentionHours": 24}'::jsonb,
+                true, true, false, 1
+              ),
+              (
+                'plan_growth',
+                'Growth',
+                'growth',
+                'For bustling college & market copy shops needing automation',
+                'Designed for independent high-traffic counters handling regular daily college and market footfall.',
+                499.00,
+                4990.00,
+                'INR',
+                '["3 Connected Printers", "Up to 500 jobs/mo", "Auto Print Spooling", "Priority WhatsApp Support"]'::jsonb,
+                '{"printerLimit": 3, "printLimitMonthly": 500, "storageLimitMb": 10240, "staffLimit": 2, "trialDays": 0, "maxUploadSizeMb": 25, "fileRetentionHours": 24}'::jsonb,
+                true, true, true, 2
+              ),
+              (
+                'plan_pro',
+                'Professional',
+                'professional',
+                'High-volume commercial reprography & blueprint centers',
+                'Complete operational system with desktop agent auto-spooling and multi-device routing for busy print centers.',
+                999.00,
+                9990.00,
+                'INR',
+                '["10 Connected Printers", "Up to 2,000 jobs/mo", "Custom Shop Branding", "Multi-staff Accounts", "Dedicated Support"]'::jsonb,
+                '{"printerLimit": 10, "printLimitMonthly": 2000, "storageLimitMb": 51200, "staffLimit": 5, "trialDays": 0, "maxUploadSizeMb": 40, "fileRetentionHours": 24}'::jsonb,
+                true, true, false, 3
+              ),
+              (
+                'plan_enterprise',
+                'Enterprise',
+                'enterprise',
+                'Multi-store print chains and large document service providers',
+                'Multi-branch document centers requiring custom limits, API routing, and dedicated account manager SLA.',
+                2499.00,
+                24990.00,
+                'INR',
+                '["Unlimited Printers", "Custom Job Limits", "Multi-Branch Routing", "API Access", "24/7 Phone SLA"]'::jsonb,
+                '{"printerLimit": 50, "printLimitMonthly": 10000, "storageLimitMb": 204800, "staffLimit": 10, "trialDays": 0, "maxUploadSizeMb": 50, "fileRetentionHours": 24}'::jsonb,
+                true, true, false, 4
+              );
+            END IF;
           END IF;
         END $$;
 
@@ -5873,7 +5924,7 @@ export async function persistNewShopAndUser(input: PersistShopUserInput): Promis
         razorpay_test_mode, current_plan_id, created_at, updated_at
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7, 'ACTIVE', true, '9:00 AM - 9:00 PM',
-        5.00, true, 1, true, false, $8::uuid, NOW(), NOW()
+        5.00, true, 1, true, false, $8, NOW(), NOW()
       )
       ON CONFLICT (id) DO UPDATE SET
         name = EXCLUDED.name,
@@ -5939,7 +5990,7 @@ export async function persistNewShopAndUser(input: PersistShopUserInput): Promis
         amount_paid, auto_renew, created_at
       )
       VALUES (
-        $1, $2::uuid, $3, 'MONTHLY',
+        $1, $2, $3, 'MONTHLY',
         NOW(), NOW() + make_interval(days => $4),
         0, true, NOW()
       )

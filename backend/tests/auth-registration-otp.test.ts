@@ -43,16 +43,26 @@ test('normalizeAuthEmail trims and lowercases consistently', () => {
   assert.equal(normalizeAuthEmail(null), '');
 });
 
-test('Migration 017 is idempotent and non-destructive', () => {
+test('Migration 017 and paymentStorage startup SQL are transactional, idempotent, non-destructive, and UUID/TEXT safe', () => {
   const migrationPath = path.resolve(
     process.cwd(),
     'migrations/017_auth_schema_and_partial_registration_repair.sql'
   );
   const sql = fs.readFileSync(migrationPath, 'utf8');
+  assert.match(sql, /^\s*--[\s\S]*\bBEGIN;/i);
+  assert.match(sql, /\bCOMMIT;\s*$/i);
   assert.match(sql, /ADD COLUMN IF NOT EXISTS is_email_verified/i);
+  assert.match(sql, /v_plans_id_type\s*=\s*'uuid'/i);
   assert.match(sql, /INSERT INTO public\.subscriptions/i);
   assert.match(sql, /WHERE NOT EXISTS/i);
   assert.doesNotMatch(sql, /\b(DELETE\s+FROM|DROP\s+TABLE|TRUNCATE\s+TABLE)\b/i);
+
+  const paymentStorageSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/database/paymentStorage.ts'),
+    'utf8'
+  );
+  assert.doesNotMatch(paymentStorageSrc, /WHERE\s+id\s+LIKE\s+'b001%'/i);
+  assert.doesNotMatch(paymentStorageSrc, /WHEN\s+id\s*=\s*'plan_starter'/i);
 });
 
 test('End-to-end registration, duplicate check, email OTP, login, forgot-password, and reset flow', async () => {
