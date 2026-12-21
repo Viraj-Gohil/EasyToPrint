@@ -68,6 +68,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotEmailTouched, setForgotEmailTouched] = useState(false);
   const [maskedEmail, setMaskedEmail] = useState('');
+  const [resetNoticeMessage, setResetNoticeMessage] = useState<string | null>(null);
   const [resetOtpCode, setResetOtpCode] = useState('');
   const [resetToken, setResetToken] = useState('');
   const [newResetPassword, setNewResetPassword] = useState('');
@@ -472,7 +473,12 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
       const parsed = await parseJsonResponse<any>(res);
       setIsSubmitting(false);
       if (parsed.ok && parsed.data?.success) {
-        setMaskedEmail(parsed.data.maskedEmail || parsed.data.maskedContact || maskEmail(cleanEmail));
+        const displayMasked = parsed.data.maskedEmail || parsed.data.maskedContact || maskEmail(cleanEmail);
+        setMaskedEmail(displayMasked);
+        setResetNoticeMessage(
+          parsed.data.message ||
+            `If an account is registered for ${displayMasked}, a 6-digit verification code has been sent.`
+        );
         setResetResendCountdown(60);
         setResetCanResend(false);
         setView('verify-reset-otp');
@@ -527,6 +533,10 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
       const parsed = await parseJsonResponse<any>(res);
       setIsSubmitting(false);
       if (parsed.ok && parsed.data?.success) {
+        setResetNoticeMessage(
+          parsed.data.message ||
+            `If an account is registered for ${maskedEmail || maskEmail(forgotEmail.trim().toLowerCase())}, a new verification code has been sent.`
+        );
         setResetResendCountdown(60);
         setResetCanResend(false);
       } else {
@@ -1271,7 +1281,11 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                 </div>
                 <h3 className="text-base font-bold text-[#111111]">Check Your Email</h3>
                 <p className="text-xs text-[#646B65] max-w-xs mx-auto">
-                  Enter the 6-digit verification code sent to <strong className="text-[#111111]">{maskedEmail}</strong>.
+                  {resetNoticeMessage || (
+                    <>
+                      If an account is registered for <strong className="text-[#111111]">{maskedEmail}</strong>, a 6-digit verification code has been sent.
+                    </>
+                  )}
                 </p>
               </div>
 

@@ -36,7 +36,7 @@ const DEFAULT_ADMIN_RAZORPAY_SETTINGS: AdminRazorpaySettings = {
 };
 
 const DEFAULT_PLATFORM_POLICIES: PlatformPolicies = {
-  defaultFileRetentionHours: 48,
+  defaultFileRetentionHours: 24,
   maxAllowedUploadSizeMb: 50,
   globalRateLimitPerMin: 300,
   trialDurationDays: 7,
@@ -978,7 +978,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const data = parsed.data || {};
       return {
         success: true,
-        message: data.message || 'If an account exists for this email address, you will receive a password reset link shortly. Please check your inbox and spam folder.',
+        message: data.message || 'If an account is registered with this email address, a 6-digit verification code has been sent. Please check your inbox and spam folder.',
         devResetLink: data.devResetLink
       };
     } catch {
@@ -2081,7 +2081,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             notes: job.errorMessage,
             createdAt: job.createdAt,
             updatedAt: job.updatedAt,
-            expiresAt: new Date(Date.parse(job.createdAt) + 48 * 60 * 60 * 1000).toISOString()
+            expiresAt: new Date(Date.parse(job.createdAt) + 24 * 60 * 60 * 1000).toISOString()
           };
         });
 

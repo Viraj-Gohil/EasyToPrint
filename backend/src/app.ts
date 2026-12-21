@@ -1472,6 +1472,12 @@ interface LocalAuthUser {
   resetOtpExpiresAt?: number | null;
   resetOtpAttempts?: number;
   resetOtpResendCount?: number;
+  isEmailVerified?: boolean;
+  emailOtpHash?: string | null;
+  emailOtpExpiresAt?: number | null;
+  emailOtpAttempts?: number;
+  emailOtpResendCount?: number;
+  emailOtpLastResentAt?: number | null;
   resetOtpLastResentAt?: number | null;
   resetAuthTokenHash?: string | null;
   resetAuthTokenExpiresAt?: number | null;
@@ -1492,6 +1498,75 @@ if (ALLOW_DEV_IN_MEMORY_AUTH && process.env.DEV_DEMO_SHOP_PASSWORD) {
     shopId: 'shop_dev_local',
     createdAt: new Date().toISOString()
   });
+}
+
+// Canonical email normalization & registered-user lookup shared across login, registration, OTP verification, and password reset.
+export function normalizeAuthEmail(rawEmail: unknown): string {
+  return String(rawEmail || '').trim().toLowerCase();
+}
+
+interface CanonicalUserLookupResult {
+  user: any | null;
+  source: 'postgres' | 'memory' | 'none';
+}
+
+async function findCanonicalRegisteredUserByEmail(rawEmail: unknown): Promise<CanonicalUserLookupResult> {
+  const cleanEmail = normalizeAuthEmail(rawEmail);
+  if (!cleanEmail) {
+    return { user: null, source: 'none' };
+  }
+
+  if (isNeonDatabaseConfigured()) {
+    const pool = requirePostgresPool();
+    const resUser = await pool.query(
+      `SELECT id, email, password_hash AS password, full_name AS "fullName",
+              phone, role, shop_id AS "shopId",
+              COALESCE(is_email_verified, FALSE) AS "isEmailVerified",
+              email_otp_hash AS "emailOtpHash",
+              EXTRACT(EPOCH FROM email_otp_expires_at) * 1000 AS "emailOtpExpiresAtMs",
+              COALESCE(email_otp_attempts, 0) AS "emailOtpAttempts",
+              EXTRACT(EPOCH FROM email_otp_last_resent_at) * 1000 AS "emailOtpLastResentAtMs",
+              COALESCE(email_otp_resend_count, 0) AS "emailOtpResendCount",
+              reset_otp_hash AS "resetOtpHash",
+              EXTRACT(EPOCH FROM reset_otp_expires_at) * 1000 AS "resetOtpExpiresAtMs",
+              COALESCE(reset_otp_attempts, 0) AS "resetOtpAttempts",
+              EXTRACT(EPOCH FROM reset_otp_last_resent_at) * 1000 AS "resetOtpLastResentAtMs",
+              COALESCE(reset_otp_resend_count, 0) AS "resetOtpResendCount",
+              COALESCE(failed_attempts, 0) AS "failedAttempts",
+              EXTRACT(EPOCH FROM lockout_until) * 1000 AS "lockoutUntilMs"
+       FROM public.printflow_users
+       WHERE LOWER(TRIM(email)) = $1
+       LIMIT 1`,
+      [cleanEmail]
+    );
+    if (resUser.rowCount === 1) {
+      return { user: resUser.rows[0], source: 'postgres' };
+    }
+  }
+
+  if (IN_MEMORY_AUTH_USERS.has(cleanEmail)) {
+    const memUser = IN_MEMORY_AUTH_USERS.get(cleanEmail)!;
+    return {
+      user: {
+        ...memUser,
+        password: memUser.passwordHash,
+        isEmailVerified: Boolean(memUser.isEmailVerified),
+        emailOtpExpiresAtMs: memUser.emailOtpExpiresAt || 0,
+        emailOtpAttempts: memUser.emailOtpAttempts || 0,
+        emailOtpLastResentAtMs: memUser.emailOtpLastResentAt || 0,
+        emailOtpResendCount: memUser.emailOtpResendCount || 0,
+        resetOtpExpiresAtMs: memUser.resetOtpExpiresAt || 0,
+        resetOtpAttempts: memUser.resetOtpAttempts || 0,
+        resetOtpLastResentAtMs: memUser.resetOtpLastResentAt || 0,
+        resetOtpResendCount: memUser.resetOtpResendCount || 0,
+        failedAttempts: memUser.failedAttempts || 0,
+        lockoutUntilMs: memUser.lockoutUntil || 0
+      },
+      source: 'memory'
+    };
+  }
+
+  return { user: null, source: 'none' };
 }
 
 // POST /api/auth/check-availability: Checks if email or mobile number already exists
@@ -1630,7 +1705,7 @@ app.post('/api/auth/register', createRateLimiter(8, 60_000, { bucketKey: 'auth-r
       ownerEmail: cleanEmail,
       ownerPhone: String(phone || '').trim(),
       status: 'ACTIVE',
-      planId: String(planId || 'plan_starter'),
+      planId: planId ? String(planId).trim() : 'starter',
       planName: 'Growth Counter',
       address: `${String(city || 'Counter').trim()} Center`,
       city: String(city || '').trim(),
@@ -1662,6 +1737,10 @@ app.post('/api/auth/register', createRateLimiter(8, 60_000, { bucketKey: 'auth-r
       lockoutUntil: 0
     };
 
+    const rawOtp = crypto.randomInt(100000, 999999).toString();
+    const otpHash = crypto.createHash('sha256').update(rawOtp).digest('hex');
+    const otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
     IN_MEMORY_AUTH_USERS.set(cleanEmail, {
       id: newUserId,
       email: cleanEmail,
@@ -1672,7 +1751,13 @@ app.post('/api/auth/register', createRateLimiter(8, 60_000, { bucketKey: 'auth-r
       shopId: newShopId,
       createdAt: new Date().toISOString(),
       failedAttempts: 0,
-      lockoutUntil: 0
+      lockoutUntil: 0,
+      isEmailVerified: false,
+      emailOtpHash: otpHash,
+      emailOtpExpiresAt: otpExpiresAt.getTime(),
+      emailOtpAttempts: 0,
+      emailOtpResendCount: 0,
+      emailOtpLastResentAt: Date.now()
     });
 
     try {
@@ -1688,25 +1773,33 @@ app.post('/api/auth/register', createRateLimiter(8, 60_000, { bucketKey: 'auth-r
         },
         shop: newShop
       });
-    } catch (dbErr) {
-      logger.warn('Failed to persist shop and user to database, user saved in local store:', { error: deepRedact(dbErr) });
+    } catch (dbErr: any) {
+      IN_MEMORY_AUTH_USERS.delete(cleanEmail);
+      if (dbErr?.code === '23505') {
+        return res.status(400).json({
+          success: false,
+          error: 'An account with this email address or mobile number already exists. Please sign in or recover your account.'
+        });
+      }
+      logger.error('[Auth] Failed to persist shop and user transactionally during registration', {
+        email: maskEmailAddress(cleanEmail),
+        error: deepRedact(dbErr)
+      });
+      return res.status(500).json({
+        success: false,
+        error: 'Registration failed due to a database error. Please try again.'
+      });
     }
 
-    const rawOtp = crypto.randomInt(100000, 999999).toString();
-    const otpHash = crypto.createHash('sha256').update(rawOtp).digest('hex');
-    const otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
-
-    try {
-      if (isNeonDatabaseConfigured()) {
-        const pool = requirePostgresPool();
-        await pool.query(
-          `UPDATE public.printflow_users 
-           SET is_email_verified = FALSE, email_otp_hash = $1, email_otp_expires_at = $2, email_otp_attempts = 0, email_otp_resend_count = 0, email_otp_last_resent_at = NOW(), updated_at = NOW() 
-           WHERE LOWER(email) = $3`,
-          [otpHash, otpExpiresAt, cleanEmail]
-        );
-      }
-    } catch {}
+    if (isNeonDatabaseConfigured()) {
+      const pool = requirePostgresPool();
+      await pool.query(
+        `UPDATE public.printflow_users 
+         SET is_email_verified = FALSE, email_otp_hash = $1, email_otp_expires_at = $2, email_otp_attempts = 0, email_otp_resend_count = 0, email_otp_last_resent_at = NOW(), updated_at = NOW() 
+         WHERE LOWER(TRIM(email)) = $3`,
+        [otpHash, otpExpiresAt, cleanEmail]
+      );
+    }
 
     const otpDelivery = await sendOtpEmail(cleanEmail, rawOtp, 'VERIFY_EMAIL');
     if (!otpDelivery.delivered) {
@@ -1736,34 +1829,13 @@ app.post('/api/auth/verify-email-otp', createRateLimiter(8, 60_000, { bucketKey:
     return res.status(400).json({ success: false, error: 'Email and verification code are required.' });
   }
 
-  const cleanEmail = String(email).trim().toLowerCase();
+  const cleanEmail = normalizeAuthEmail(email);
   const cleanOtp = String(otp).trim();
 
   try {
-    let userRecord: any = null;
-    let isDb = false;
-
-    if (isNeonDatabaseConfigured()) {
-      const pool = requirePostgresPool();
-      const resUser = await pool.query(
-        `SELECT id, email, full_name AS "fullName", role, shop_id AS "shopId",
-                is_email_verified AS "isEmailVerified", email_otp_hash AS "otpHash",
-                EXTRACT(EPOCH FROM email_otp_expires_at) * 1000 AS "otpExpiresAtMs",
-                email_otp_attempts AS "otpAttempts"
-         FROM public.printflow_users
-         WHERE LOWER(email) = $1
-         LIMIT 1`,
-        [cleanEmail]
-      );
-      if (resUser.rowCount === 1) {
-        userRecord = resUser.rows[0];
-        isDb = true;
-      }
-    }
-
-    if (!userRecord && IN_MEMORY_AUTH_USERS.has(cleanEmail)) {
-      userRecord = IN_MEMORY_AUTH_USERS.get(cleanEmail);
-    }
+    const lookup = await findCanonicalRegisteredUserByEmail(cleanEmail);
+    const userRecord = lookup.user;
+    const isDb = lookup.source === 'postgres';
 
     if (!userRecord) {
       return res.status(400).json({ success: false, error: 'Account not found. Please register first.' });
@@ -1774,8 +1846,8 @@ app.post('/api/auth/verify-email-otp', createRateLimiter(8, 60_000, { bucketKey:
     }
 
     const now = Date.now();
-    const expiresAt = userRecord.otpExpiresAtMs ? Number(userRecord.otpExpiresAtMs) : (userRecord.emailOtpExpiresAt ? new Date(userRecord.emailOtpExpiresAt).getTime() : 0);
-    const attempts = userRecord.otpAttempts !== undefined ? Number(userRecord.otpAttempts) : (userRecord.email_otp_attempts || 0);
+    const expiresAt = userRecord.emailOtpExpiresAtMs ? Number(userRecord.emailOtpExpiresAtMs) : (userRecord.emailOtpExpiresAt ? new Date(userRecord.emailOtpExpiresAt).getTime() : 0);
+    const attempts = userRecord.emailOtpAttempts !== undefined ? Number(userRecord.emailOtpAttempts) : (userRecord.email_otp_attempts || 0);
 
     if (expiresAt && now > expiresAt) {
       return res.status(400).json({ success: false, error: 'Verification code has expired. Please request a new code.' });
@@ -1785,7 +1857,7 @@ app.post('/api/auth/verify-email-otp', createRateLimiter(8, 60_000, { bucketKey:
       return res.status(400).json({ success: false, error: 'Too many failed attempts. Please request a new verification code.' });
     }
 
-    const storedHash = userRecord.otpHash || userRecord.email_otp_hash;
+    const storedHash = userRecord.emailOtpHash || userRecord.otpHash || userRecord.email_otp_hash;
     const submittedHash = crypto.createHash('sha256').update(cleanOtp).digest('hex');
 
     if (!storedHash || storedHash !== submittedHash) {
@@ -1793,9 +1865,13 @@ app.post('/api/auth/verify-email-otp', createRateLimiter(8, 60_000, { bucketKey:
       if (isDb && isNeonDatabaseConfigured()) {
         const pool = requirePostgresPool();
         await pool.query(
-          `UPDATE public.printflow_users SET email_otp_attempts = $1, updated_at = NOW() WHERE LOWER(email) = $2`,
+          `UPDATE public.printflow_users SET email_otp_attempts = $1, updated_at = NOW() WHERE LOWER(TRIM(email)) = $2`,
           [newAttempts, cleanEmail]
         );
+      }
+      if (IN_MEMORY_AUTH_USERS.has(cleanEmail)) {
+        const mem = IN_MEMORY_AUTH_USERS.get(cleanEmail)!;
+        IN_MEMORY_AUTH_USERS.set(cleanEmail, { ...mem, emailOtpAttempts: newAttempts });
       }
       const attemptsLeft = Math.max(0, 5 - newAttempts);
       return res.status(400).json({
@@ -1809,9 +1885,20 @@ app.post('/api/auth/verify-email-otp', createRateLimiter(8, 60_000, { bucketKey:
       await pool.query(
         `UPDATE public.printflow_users 
          SET is_email_verified = TRUE, email_otp_hash = NULL, email_otp_expires_at = NULL, email_otp_attempts = 0, updated_at = NOW() 
-         WHERE LOWER(email) = $1`,
+         WHERE LOWER(TRIM(email)) = $1`,
         [cleanEmail]
       );
+    }
+
+    if (IN_MEMORY_AUTH_USERS.has(cleanEmail)) {
+      const mem = IN_MEMORY_AUTH_USERS.get(cleanEmail)!;
+      IN_MEMORY_AUTH_USERS.set(cleanEmail, {
+        ...mem,
+        isEmailVerified: true,
+        emailOtpHash: null,
+        emailOtpExpiresAt: null,
+        emailOtpAttempts: 0
+      });
     }
 
     const sessionUser = {
@@ -1995,53 +2082,16 @@ app.post('/api/auth/login', createRateLimiter(10, 60_000, { bucketKey: 'auth-log
     return res.status(400).json({ success: false, error: 'Email and password are required' });
   }
 
-  const cleanEmail = String(email).trim().toLowerCase();
+  const cleanEmail = normalizeAuthEmail(email);
   let user: any = null;
 
   try {
-    if (isNeonDatabaseConfigured()) {
-      const pool = requirePostgresPool();
-      try {
-        await pool.query(`
-          ALTER TABLE public.printflow_users 
-          ADD COLUMN IF NOT EXISTS failed_attempts INT DEFAULT 0,
-          ADD COLUMN IF NOT EXISTS lockout_until TIMESTAMPTZ;
-        `);
-      } catch {}
-
-      const dbUserRes = await pool.query(
-        `SELECT id, email, password_hash AS password, full_name AS "fullName",
-                phone, role, shop_id AS "shopId", failed_attempts AS "failedAttempts",
-                EXTRACT(EPOCH FROM lockout_until) * 1000 AS "lockoutUntilMs"
-         FROM public.printflow_users
-         WHERE LOWER(email) = $1
-         LIMIT 1`,
-        [cleanEmail]
-      );
-      if (dbUserRes.rowCount === 1) {
-        user = dbUserRes.rows[0];
-      }
-    }
+    const lookup = await findCanonicalRegisteredUserByEmail(cleanEmail);
+    user = lookup.user;
   } catch (dbErr: any) {
     if (!isDatabaseNetworkError(dbErr)) {
-      logger.warn('Failed to query user from database during login', { email: cleanEmail, error: deepRedact(dbErr) });
+      logger.warn('Failed to query user from database during login', { email: maskEmailAddress(cleanEmail), error: deepRedact(dbErr) });
     }
-  }
-
-  // Fallback to in-memory user registry if not in database
-  if (!user && IN_MEMORY_AUTH_USERS.has(cleanEmail)) {
-    const memUser = IN_MEMORY_AUTH_USERS.get(cleanEmail)!;
-    user = {
-      id: memUser.id,
-      email: memUser.email,
-      password: memUser.passwordHash,
-      fullName: memUser.fullName,
-      phone: memUser.phone,
-      role: memUser.role,
-      shopId: memUser.shopId,
-      failedAttempts: memUser.failedAttempts || 0,
-      lockoutUntilMs: memUser.lockoutUntil || 0
-    };
   }
 
   // Enforce lockout check if user exists
@@ -3339,7 +3389,7 @@ app.post('/api/auth/forgot-password', createRateLimiter(5, 15 * 60_000, { bucket
     return res.status(400).json({ success: false, error: 'Registered email address is required.' });
   }
 
-  const cleanEmail = rawEmailInput.trim().toLowerCase();
+  const cleanEmail = normalizeAuthEmail(rawEmailInput);
   if (!STRICT_EMAIL_REGEX.test(cleanEmail)) {
     return res.status(400).json({
       success: false,
@@ -3348,24 +3398,9 @@ app.post('/api/auth/forgot-password', createRateLimiter(5, 15 * 60_000, { bucket
   }
 
   try {
-    let userRecord: any = null;
-    let isDb = false;
-
-    if (isNeonDatabaseConfigured()) {
-      const pool = requirePostgresPool();
-      const resUser = await pool.query(
-        `SELECT id, email, role FROM public.printflow_users WHERE LOWER(email) = $1 LIMIT 1`,
-        [cleanEmail]
-      );
-      if (resUser.rowCount === 1) {
-        userRecord = resUser.rows[0];
-        isDb = true;
-      }
-    }
-
-    if (!userRecord && IN_MEMORY_AUTH_USERS.has(cleanEmail)) {
-      userRecord = IN_MEMORY_AUTH_USERS.get(cleanEmail)!;
-    }
+    const lookup = await findCanonicalRegisteredUserByEmail(cleanEmail);
+    const userRecord = lookup.user;
+    const isDb = lookup.source === 'postgres';
 
     const normalizedRole = String(userRecord?.role || '').trim().toUpperCase();
     const isEligible = Boolean(userRecord && normalizedRole !== 'ADMIN' && cleanEmail !== ADMIN_EMAIL);
@@ -3459,7 +3494,7 @@ app.post('/api/auth/verify-reset-otp', createRateLimiter(8, 15 * 60_000, { bucke
     return res.status(400).json({ success: false, error: 'Email address and verification code are required.' });
   }
 
-  const cleanEmail = String(rawEmailInput).trim().toLowerCase();
+  const cleanEmail = normalizeAuthEmail(rawEmailInput);
   if (!STRICT_EMAIL_REGEX.test(cleanEmail)) {
     return res.status(400).json({
       success: false,
@@ -3473,48 +3508,28 @@ app.post('/api/auth/verify-reset-otp', createRateLimiter(8, 15 * 60_000, { bucke
   }
 
   try {
-    let userRecord: any = null;
-    let isDb = false;
+    const lookup = await findCanonicalRegisteredUserByEmail(cleanEmail);
+    const userRecord = lookup.user;
+    const isDb = lookup.source === 'postgres';
 
-    if (isNeonDatabaseConfigured()) {
-      const pool = requirePostgresPool();
-      const resUser = await pool.query(
-        `SELECT id, email, role, reset_otp_hash AS "otpHash",
-                EXTRACT(EPOCH FROM reset_otp_expires_at) * 1000 AS "otpExpiresAtMs",
-                reset_otp_attempts AS "otpAttempts"
-         FROM public.printflow_users
-         WHERE LOWER(email) = $1
-         LIMIT 1`,
-        [cleanEmail]
-      );
-      if (resUser.rowCount === 1) {
-        userRecord = resUser.rows[0];
-        isDb = true;
-      }
-    }
-
-    if (!userRecord && IN_MEMORY_AUTH_USERS.has(cleanEmail)) {
-      userRecord = IN_MEMORY_AUTH_USERS.get(cleanEmail)!;
-    }
-
-    if (!userRecord || userRecord.role === 'ADMIN' || cleanEmail === ADMIN_EMAIL) {
+    if (!userRecord || String(userRecord.role || '').trim().toUpperCase() === 'ADMIN' || cleanEmail === ADMIN_EMAIL) {
       return res.status(400).json({ success: false, error: 'Invalid or expired verification code.' });
     }
 
     const now = Date.now();
-    const expiresAt = userRecord.otpExpiresAtMs
-      ? Number(userRecord.otpExpiresAtMs)
+    const expiresAt = userRecord.resetOtpExpiresAtMs
+      ? Number(userRecord.resetOtpExpiresAtMs)
       : userRecord.resetOtpExpiresAt
       ? Number(userRecord.resetOtpExpiresAt)
       : 0;
     const attempts =
-      userRecord.otpAttempts !== undefined
-        ? Number(userRecord.otpAttempts)
-        : userRecord.resetOtpAttempts !== undefined
+      userRecord.resetOtpAttempts !== undefined
         ? Number(userRecord.resetOtpAttempts)
+        : userRecord.reset_otp_attempts !== undefined
+        ? Number(userRecord.reset_otp_attempts)
         : 0;
 
-    const storedHash = userRecord.otpHash || userRecord.resetOtpHash || userRecord.reset_otp_hash;
+    const storedHash = userRecord.resetOtpHash || userRecord.otpHash || userRecord.reset_otp_hash;
     if (!storedHash) {
       return res.status(400).json({ success: false, error: 'Invalid or expired verification code. Please request a new code.' });
     }
@@ -3597,7 +3612,7 @@ app.post('/api/auth/resend-reset-otp', createRateLimiter(5, 15 * 60_000, { bucke
     return res.status(400).json({ success: false, error: 'Email address is required.' });
   }
 
-  const cleanEmail = rawEmailInput.trim().toLowerCase();
+  const cleanEmail = normalizeAuthEmail(rawEmailInput);
   if (!STRICT_EMAIL_REGEX.test(cleanEmail)) {
     return res.status(400).json({
       success: false,
@@ -3606,29 +3621,9 @@ app.post('/api/auth/resend-reset-otp', createRateLimiter(5, 15 * 60_000, { bucke
   }
 
   try {
-    let userRecord: any = null;
-    let isDb = false;
-
-    if (isNeonDatabaseConfigured()) {
-      const pool = requirePostgresPool();
-      const resUser = await pool.query(
-        `SELECT id, email, role,
-                EXTRACT(EPOCH FROM reset_otp_last_resent_at) * 1000 AS "lastResentAtMs",
-                reset_otp_resend_count AS "resendCount"
-         FROM public.printflow_users
-         WHERE LOWER(email) = $1
-         LIMIT 1`,
-        [cleanEmail]
-      );
-      if (resUser.rowCount === 1) {
-        userRecord = resUser.rows[0];
-        isDb = true;
-      }
-    }
-
-    if (!userRecord && IN_MEMORY_AUTH_USERS.has(cleanEmail)) {
-      userRecord = IN_MEMORY_AUTH_USERS.get(cleanEmail)!;
-    }
+    const lookup = await findCanonicalRegisteredUserByEmail(cleanEmail);
+    const userRecord = lookup.user;
+    const isDb = lookup.source === 'postgres';
 
     const normalizedRole = String(userRecord?.role || '').trim().toUpperCase();
     const isEligible = Boolean(userRecord && normalizedRole !== 'ADMIN' && cleanEmail !== ADMIN_EMAIL);
@@ -3651,16 +3646,16 @@ app.post('/api/auth/resend-reset-otp', createRateLimiter(5, 15 * 60_000, { bucke
     }
 
     const now = Date.now();
-    const lastResentAt = userRecord.lastResentAtMs
-      ? Number(userRecord.lastResentAtMs)
+    const lastResentAt = userRecord.resetOtpLastResentAtMs
+      ? Number(userRecord.resetOtpLastResentAtMs)
       : userRecord.resetOtpLastResentAt
       ? Number(userRecord.resetOtpLastResentAt)
       : 0;
     const resendCount =
-      userRecord.resendCount !== undefined
-        ? Number(userRecord.resendCount)
-        : userRecord.resetOtpResendCount !== undefined
+      userRecord.resetOtpResendCount !== undefined
         ? Number(userRecord.resetOtpResendCount)
+        : userRecord.reset_otp_resend_count !== undefined
+        ? Number(userRecord.reset_otp_resend_count)
         : 0;
 
     if (lastResentAt && now - lastResentAt < 60000) {

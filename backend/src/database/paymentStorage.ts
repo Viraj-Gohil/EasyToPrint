@@ -613,19 +613,23 @@ export async function initializePaymentTables(maxRetries = 3): Promise<void> {
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
 
-        -- Ensure columns exist if table already created
-        DO $$ 
-        BEGIN
-          IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='printflow_users' AND column_name='reset_otp_hash') THEN
-            ALTER TABLE public.printflow_users ADD COLUMN reset_otp_hash VARCHAR(255);
-            ALTER TABLE public.printflow_users ADD COLUMN reset_otp_expires_at TIMESTAMPTZ;
-            ALTER TABLE public.printflow_users ADD COLUMN reset_otp_attempts INT DEFAULT 0;
-            ALTER TABLE public.printflow_users ADD COLUMN reset_otp_resend_count INT DEFAULT 0;
-            ALTER TABLE public.printflow_users ADD COLUMN reset_otp_last_resent_at TIMESTAMPTZ;
-            ALTER TABLE public.printflow_users ADD COLUMN reset_auth_token_hash VARCHAR(255);
-            ALTER TABLE public.printflow_users ADD COLUMN reset_auth_token_expires_at TIMESTAMPTZ;
-          END IF;
-        END $$;
+        -- Ensure all auth, email OTP, reset OTP, and lockout columns exist if table already created
+        ALTER TABLE public.printflow_users
+          ADD COLUMN IF NOT EXISTS is_email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+          ADD COLUMN IF NOT EXISTS email_otp_hash VARCHAR(255),
+          ADD COLUMN IF NOT EXISTS email_otp_expires_at TIMESTAMPTZ,
+          ADD COLUMN IF NOT EXISTS email_otp_attempts INT DEFAULT 0,
+          ADD COLUMN IF NOT EXISTS email_otp_resend_count INT DEFAULT 0,
+          ADD COLUMN IF NOT EXISTS email_otp_last_resent_at TIMESTAMPTZ,
+          ADD COLUMN IF NOT EXISTS reset_otp_hash VARCHAR(255),
+          ADD COLUMN IF NOT EXISTS reset_otp_expires_at TIMESTAMPTZ,
+          ADD COLUMN IF NOT EXISTS reset_otp_attempts INT DEFAULT 0,
+          ADD COLUMN IF NOT EXISTS reset_otp_resend_count INT DEFAULT 0,
+          ADD COLUMN IF NOT EXISTS reset_otp_last_resent_at TIMESTAMPTZ,
+          ADD COLUMN IF NOT EXISTS reset_auth_token_hash VARCHAR(255),
+          ADD COLUMN IF NOT EXISTS reset_auth_token_expires_at TIMESTAMPTZ,
+          ADD COLUMN IF NOT EXISTS failed_attempts INT DEFAULT 0,
+          ADD COLUMN IF NOT EXISTS lockout_until TIMESTAMPTZ;
 
         CREATE TABLE IF NOT EXISTS public.user_sessions (
           session_id VARCHAR(128) PRIMARY KEY,
@@ -5690,6 +5694,67 @@ export async function getPersistedUsers(): Promise<PersistedUserRecord[]> {
   }
 }
 
+export interface ResolvedSubscriptionPlan {
+  id: string;
+  name: string;
+  trialDays: number;
+}
+
+export async function resolveDefaultSubscriptionPlan(
+  client: { query: (sql: string, params?: any[]) => Promise<{ rowCount?: number | null; rows: any[] }> },
+  requestedPlanId?: string | null
+): Promise<ResolvedSubscriptionPlan> {
+  const candidate = String(requestedPlanId || '').trim();
+  if (candidate) {
+    const requestedRes = await client.query(
+      `SELECT id::text AS id, name,
+              GREATEST(0, LEAST(30, COALESCE((limits->>'trialDays')::int, 7))) AS "trialDays"
+       FROM public.plans
+       WHERE is_active = true
+         AND (
+           id::text = $1
+           OR LOWER(COALESCE(slug, '')) = LOWER($1)
+           OR LOWER(name) = LOWER($1)
+         )
+       LIMIT 1`,
+      [candidate]
+    );
+    if (requestedRes.rowCount && requestedRes.rows[0]?.id) {
+      return {
+        id: String(requestedRes.rows[0].id),
+        name: String(requestedRes.rows[0].name || 'Starter'),
+        trialDays: Number(requestedRes.rows[0].trialDays ?? 7)
+      };
+    }
+  }
+
+  const defaultRes = await client.query(
+    `SELECT id::text AS id, name,
+            GREATEST(0, LEAST(30, COALESCE((limits->>'trialDays')::int, 7))) AS "trialDays"
+     FROM public.plans
+     WHERE is_active = true
+     ORDER BY
+       CASE
+         WHEN LOWER(COALESCE(slug, '')) IN ('starter', 'free', 'trial')
+           OR LOWER(name) IN ('starter', 'free', 'trial') THEN 0
+         ELSE 1
+       END,
+       COALESCE(sort_order, 999) ASC,
+       price_monthly ASC
+     LIMIT 1`
+  );
+
+  if (!defaultRes.rowCount || !defaultRes.rows[0]?.id) {
+    throw new Error('No active default subscription plan found in public.plans.');
+  }
+
+  return {
+    id: String(defaultRes.rows[0].id),
+    name: String(defaultRes.rows[0].name || 'Starter'),
+    trialDays: Number(defaultRes.rows[0].trialDays ?? 7)
+  };
+}
+
 export async function persistNewShopAndUser(input: PersistShopUserInput): Promise<void> {
   if (!isNeonDatabaseConfigured()) return;
   const { user, shop } = input;
@@ -5737,20 +5802,27 @@ export async function persistNewShopAndUser(input: PersistShopUserInput): Promis
     createdAt: now
   };
 
+  const normalizedEmail = String(user.email || '').trim().toLowerCase();
+
   try {
     await client.query('BEGIN');
 
-    // 1. Save to printflow_users
+    // 0. Guard against duplicate registration inside the transaction
+    const existingUserRes = await client.query(
+      `SELECT id FROM public.printflow_users WHERE LOWER(TRIM(email)) = $1 LIMIT 1`,
+      [normalizedEmail]
+    );
+    if (existingUserRes.rowCount && existingUserRes.rowCount > 0) {
+      const dupErr: any = new Error('An account with this email address already exists.');
+      dupErr.code = '23505';
+      throw dupErr;
+    }
+
+    // 1. Save to printflow_users (is_email_verified starts FALSE until OTP verified)
     await client.query(`
-      INSERT INTO public.printflow_users (id, email, password_hash, full_name, phone, role, shop_id, created_at, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
-      ON CONFLICT (email) DO UPDATE SET
-        password_hash = EXCLUDED.password_hash,
-        full_name = EXCLUDED.full_name,
-        phone = EXCLUDED.phone,
-        shop_id = EXCLUDED.shop_id,
-        updated_at = NOW()
-    `, [user.id, user.email.toLowerCase(), user.passwordHash, user.fullName, user.phone || '', user.role, user.shopId]);
+      INSERT INTO public.printflow_users (id, email, password_hash, full_name, phone, role, shop_id, is_email_verified, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, NOW(), NOW())
+    `, [user.id, normalizedEmail, user.passwordHash, user.fullName, user.phone || '', user.role, user.shopId]);
 
     // 2. Save Print Agent Device
     await client.query(`
@@ -5788,80 +5860,87 @@ export async function persistNewShopAndUser(input: PersistShopUserInput): Promis
       `, [shop.id, key, json]);
     }
 
-    // 4. Also register in public.shops and public.profiles if tables exist
-    try {
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-      const shopUuid = isUuid.test(shop.id) ? shop.id : crypto.randomUUID();
-      const userUuid = isUuid.test(user.id) ? user.id : crypto.randomUUID();
+    // 4. Register in public.shops, public.profiles, mappings, members, pricing, and subscriptions atomically
+    const resolvedPlan = await resolveDefaultSubscriptionPlan(client, (shop as any).planId);
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const shopUuid = isUuid.test(shop.id) ? shop.id : crypto.randomUUID();
+    const userUuid = isUuid.test(user.id) ? user.id : crypto.randomUUID();
 
-      const shopInsertRes = await client.query(`
-        INSERT INTO public.shops (
-          id, name, slug, shop_code, address, phone, email, status, is_open, business_hours,
-          min_order_amount, auto_accept, file_retention_days, razorpay_enabled,
-          razorpay_test_mode, created_at, updated_at
-        ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, 'ACTIVE', true, '9:00 AM - 9:00 PM',
-          5.00, true, 7, true, false, NOW(), NOW()
-        )
-        ON CONFLICT (id) DO UPDATE SET
-          name = EXCLUDED.name,
-          address = EXCLUDED.address,
-          phone = EXCLUDED.phone,
-          email = EXCLUDED.email,
-          shop_code = COALESCE(public.shops.shop_code, EXCLUDED.shop_code),
-          updated_at = NOW()
-        RETURNING id::text
-      `, [shopUuid, shop.name, shop.slug, assignedShopCode, shop.address || 'Counter Shop', user.phone || '9876543210', user.email]);
+    const shopInsertRes = await client.query(`
+      INSERT INTO public.shops (
+        id, name, slug, shop_code, address, phone, email, status, is_open, business_hours,
+        min_order_amount, auto_accept, file_retention_days, razorpay_enabled,
+        razorpay_test_mode, current_plan_id, created_at, updated_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, $7, 'ACTIVE', true, '9:00 AM - 9:00 PM',
+        5.00, true, 1, true, false, $8::uuid, NOW(), NOW()
+      )
+      ON CONFLICT (id) DO UPDATE SET
+        name = EXCLUDED.name,
+        address = EXCLUDED.address,
+        phone = EXCLUDED.phone,
+        email = EXCLUDED.email,
+        shop_code = COALESCE(public.shops.shop_code, EXCLUDED.shop_code),
+        current_plan_id = COALESCE(public.shops.current_plan_id, EXCLUDED.current_plan_id),
+        updated_at = NOW()
+      RETURNING id::text
+    `, [shopUuid, shop.name, shop.slug, assignedShopCode, shop.address || 'Counter Shop', user.phone || '9876543210', normalizedEmail, resolvedPlan.id]);
 
-      const effectiveShopUuid = shopInsertRes.rows[0]?.id || shopUuid;
+    const effectiveShopUuid = shopInsertRes.rows[0]?.id || shopUuid;
+
+    await client.query(`
+      INSERT INTO public.profiles (id, email, full_name, phone, role, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, 'SHOP_OWNER', NOW(), NOW())
+      ON CONFLICT (email) DO UPDATE SET
+        full_name = EXCLUDED.full_name,
+        phone = EXCLUDED.phone,
+        updated_at = NOW()
+    `, [userUuid, normalizedEmail, user.fullName, user.phone || '']);
+
+    await client.query(`
+      INSERT INTO public.printflow_shop_mappings (client_shop_id, neon_shop_id, updated_at)
+      VALUES ($1, $2, NOW())
+      ON CONFLICT (client_shop_id) DO UPDATE SET neon_shop_id = EXCLUDED.neon_shop_id
+    `, [shop.id, effectiveShopUuid]);
+
+    await client.query(`
+      INSERT INTO public.shop_members (id, shop_id, user_id, role, created_at)
+      VALUES (gen_random_uuid(), $1, $2, 'SHOP_OWNER', NOW())
+      ON CONFLICT (shop_id, user_id) DO UPDATE SET role = EXCLUDED.role
+    `, [effectiveShopUuid, userUuid]);
+
+    // 5. Insert default pricing rules into public.pricing_rules
+    const VALID_PAPER_SIZES = new Set(['A4', 'A3', 'A5', 'Letter', 'Legal']);
+    for (const rule of (defaultRules as any[])) {
+      const pSize = rule.paperSize || 'A4';
+      if (!VALID_PAPER_SIZES.has(pSize)) continue;
+      const cMode = rule.color || (rule as any).colorMode || 'BW';
+      const sides = rule.sides || 'SINGLE';
+      const price = Number(rule.pricePerPage || 2.0);
 
       await client.query(`
-        INSERT INTO public.profiles (id, email, full_name, phone, role, created_at, updated_at)
-        VALUES ($1, $2, $3, $4, 'SHOP_OWNER', NOW(), NOW())
-        ON CONFLICT (email) DO UPDATE SET
-          full_name = EXCLUDED.full_name,
-          phone = EXCLUDED.phone,
-          updated_at = NOW()
-      `, [userUuid, user.email.toLowerCase(), user.fullName, user.phone || '']);
-
-      await client.query(`
-        INSERT INTO public.printflow_shop_mappings (client_shop_id, neon_shop_id, updated_at)
-        VALUES ($1, $2, NOW())
-        ON CONFLICT (client_shop_id) DO UPDATE SET neon_shop_id = EXCLUDED.neon_shop_id
-      `, [shop.id, effectiveShopUuid]);
-
-      await client.query(`
-        INSERT INTO public.shop_members (id, shop_id, user_id, role, created_at)
-        VALUES (gen_random_uuid(), $1, $2, 'SHOP_OWNER', NOW())
-        ON CONFLICT (shop_id, user_id) DO UPDATE SET role = EXCLUDED.role
-      `, [effectiveShopUuid, userUuid]);
-
-      // 5. Also insert pricing rules into public.pricing_rules
-      const VALID_PAPER_SIZES = new Set(['A4', 'A3', 'A5', 'Letter', 'Legal']);
-      for (const rule of (defaultRules as any[])) {
-        const pSize = rule.paperSize || 'A4';
-        if (!VALID_PAPER_SIZES.has(pSize)) continue;
-        const cMode = rule.color || (rule as any).colorMode || 'BW';
-        const sides = rule.sides || 'SINGLE';
-        const price = Number(rule.pricePerPage || 2.0);
-
-        await client.query(`
-          INSERT INTO public.pricing_rules (shop_id, paper_size, color_mode, sides, price_per_page, is_active, updated_at)
-          VALUES ($1, $2, $3, $4, $5, true, NOW())
-          ON CONFLICT (shop_id, paper_size, color_mode, sides)
-          DO UPDATE SET price_per_page = EXCLUDED.price_per_page, is_active = true, updated_at = NOW()
-        `, [effectiveShopUuid, pSize, cMode, sides, price]);
-      }
-
-      // 6. Ensure default subscription exists in public.subscriptions
-      await client.query(`
-        INSERT INTO public.subscriptions (shop_id, plan_id, status, billing_period, current_period_start, current_period_end, amount_paid, auto_renew, created_at)
-        VALUES ($1, (SELECT id FROM public.plans WHERE name = 'Free' LIMIT 1), 'ACTIVE', 'MONTHLY', NOW(), NOW() + INTERVAL '30 days', 0, true, NOW())
-        ON CONFLICT DO NOTHING
-      `, [effectiveShopUuid]);
-    } catch (tableErr) {
-      console.warn('[PaymentStorage] Warning while registering shop in relational tables:', tableErr);
+        INSERT INTO public.pricing_rules (shop_id, paper_size, color_mode, sides, price_per_page, is_active, updated_at)
+        VALUES ($1, $2, $3, $4, $5, true, NOW())
+        ON CONFLICT (shop_id, paper_size, color_mode, sides)
+        DO UPDATE SET price_per_page = EXCLUDED.price_per_page, is_active = true, updated_at = NOW()
+      `, [effectiveShopUuid, pSize, cMode, sides, price]);
     }
+
+    // 6. Create initial subscription in public.subscriptions using resolved non-null plan_id
+    const subStatus = resolvedPlan.trialDays > 0 ? 'TRIAL' : 'ACTIVE';
+    const durationDays = resolvedPlan.trialDays > 0 ? resolvedPlan.trialDays : 30;
+    await client.query(`
+      INSERT INTO public.subscriptions (
+        shop_id, plan_id, status, billing_period,
+        current_period_start, current_period_end,
+        amount_paid, auto_renew, created_at
+      )
+      VALUES (
+        $1, $2::uuid, $3, 'MONTHLY',
+        NOW(), NOW() + make_interval(days => $4),
+        0, true, NOW()
+      )
+    `, [effectiveShopUuid, resolvedPlan.id, subStatus, durationDays]);
 
     await client.query('COMMIT');
   } catch (err) {
