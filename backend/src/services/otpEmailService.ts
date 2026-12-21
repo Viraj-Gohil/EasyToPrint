@@ -18,6 +18,7 @@ export type OtpEmailPurpose = 'VERIFY_EMAIL' | 'PASSWORD_RESET';
 export interface OtpEmailSendResult {
   delivered: boolean;
   provider: 'resend' | 'smtp' | 'none';
+  status?: number;
   messageId?: string;
   error?: string;
 }
@@ -217,6 +218,13 @@ export async function sendOtpEmail(
   const { subject, html } = buildOtpHtml(otpCode, purpose);
   const apiKey = (process.env.RESEND_API_KEY || '').trim();
 
+  logger.info('[Email] Dispatching OTP email', {
+    toEmail,
+    purpose,
+    from: fromHeader,
+    resendConfigured: Boolean(apiKey)
+  });
+
   if (apiKey) {
     try {
       const res = await fetch('https://api.resend.com/emails', {
@@ -239,9 +247,10 @@ export async function sendOtpEmail(
         logger.info('[Email] OTP email delivered via Resend API', {
           toEmail,
           purpose,
-          emailId: data?.id
+          status: res.status,
+          messageId: data?.id || null
         });
-        return { delivered: true, provider: 'resend', messageId: data?.id };
+        return { delivered: true, provider: 'resend', status: res.status, messageId: data?.id };
       }
 
       const providerErr = data?.message || data?.error || `HTTP ${res.status}`;
@@ -259,7 +268,7 @@ export async function sendOtpEmail(
         return smtpRes;
       }
 
-      return { delivered: false, provider: 'resend', error: String(providerErr) };
+      return { delivered: false, provider: 'resend', status: res.status, error: String(providerErr) };
     } catch (err: any) {
       logger.error('[Email] Resend API request failed', {
         toEmail,

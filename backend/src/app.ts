@@ -3367,8 +3367,20 @@ app.post('/api/auth/forgot-password', createRateLimiter(5, 15 * 60_000, { bucket
       userRecord = IN_MEMORY_AUTH_USERS.get(cleanEmail)!;
     }
 
+    const normalizedRole = String(userRecord?.role || '').trim().toUpperCase();
+    const isEligible = Boolean(userRecord && normalizedRole !== 'ADMIN' && cleanEmail !== ADMIN_EMAIL);
+
+    logger.info('[Auth] Forgot password user lookup completed', {
+      email: maskEmailAddress(cleanEmail),
+      dbConfigured: isNeonDatabaseConfigured(),
+      found: Boolean(userRecord),
+      source: isDb ? 'postgres' : userRecord ? 'memory' : 'none',
+      eligible: isEligible,
+      role: normalizedRole || null
+    });
+
     // Never allow public forgot-password resets for ADMIN accounts
-    if (userRecord && userRecord.role !== 'ADMIN' && cleanEmail !== ADMIN_EMAIL) {
+    if (isEligible) {
       const rawOtp = crypto.randomInt(100000, 999999).toString();
       const otpHash = crypto.createHash('sha256').update(rawOtp).digest('hex');
       const otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
@@ -3386,7 +3398,7 @@ app.post('/api/auth/forgot-password', createRateLimiter(5, 15 * 60_000, { bucket
 
       if (IN_MEMORY_AUTH_USERS.has(targetEmail)) {
         const mem = IN_MEMORY_AUTH_USERS.get(targetEmail)!;
-        if (mem.role !== 'ADMIN') {
+        if (String(mem.role || '').trim().toUpperCase() !== 'ADMIN') {
           IN_MEMORY_AUTH_USERS.set(targetEmail, {
             ...mem,
             resetOtpHash: otpHash,
@@ -3398,15 +3410,31 @@ app.post('/api/auth/forgot-password', createRateLimiter(5, 15 * 60_000, { bucket
         }
       }
 
+      logger.info('[Auth] Dispatching password reset OTP email', {
+        userId: userRecord.id || null,
+        email: maskEmailAddress(targetEmail),
+        purpose: 'PASSWORD_RESET',
+        expiresAt: otpExpiresAt.toISOString()
+      });
+
       const otpDelivery = await sendOtpEmail(targetEmail, rawOtp, 'PASSWORD_RESET');
       if (!otpDelivery.delivered) {
         logger.error('[Auth] Password reset OTP email delivery failed', {
-          email: targetEmail,
+          userId: userRecord.id || null,
+          email: maskEmailAddress(targetEmail),
           provider: otpDelivery.provider,
+          status: otpDelivery.status ?? null,
           error: otpDelivery.error
         });
       } else {
-        logger.info(`[Auth] Password reset email OTP sent for ${targetEmail}`, { expiresAt: otpExpiresAt.toISOString() });
+        logger.info('[Auth] Password reset email OTP sent', {
+          userId: userRecord.id || null,
+          email: maskEmailAddress(targetEmail),
+          provider: otpDelivery.provider,
+          status: otpDelivery.status ?? null,
+          messageId: otpDelivery.messageId ?? null,
+          expiresAt: otpExpiresAt.toISOString()
+        });
       }
     }
   } catch (err) {
@@ -3602,7 +3630,19 @@ app.post('/api/auth/resend-reset-otp', createRateLimiter(5, 15 * 60_000, { bucke
       userRecord = IN_MEMORY_AUTH_USERS.get(cleanEmail)!;
     }
 
-    if (!userRecord || userRecord.role === 'ADMIN' || cleanEmail === ADMIN_EMAIL) {
+    const normalizedRole = String(userRecord?.role || '').trim().toUpperCase();
+    const isEligible = Boolean(userRecord && normalizedRole !== 'ADMIN' && cleanEmail !== ADMIN_EMAIL);
+
+    logger.info('[Auth] Resend reset OTP user lookup completed', {
+      email: maskEmailAddress(cleanEmail),
+      dbConfigured: isNeonDatabaseConfigured(),
+      found: Boolean(userRecord),
+      source: isDb ? 'postgres' : userRecord ? 'memory' : 'none',
+      eligible: isEligible,
+      role: normalizedRole || null
+    });
+
+    if (!isEligible) {
       // Do not expose whether email is registered or allow admin OTP resend
       return res.json({
         success: true,
@@ -3666,12 +3706,31 @@ app.post('/api/auth/resend-reset-otp', createRateLimiter(5, 15 * 60_000, { bucke
       });
     }
 
+    logger.info('[Auth] Dispatching resend password reset OTP email', {
+      userId: userRecord.id || null,
+      email: maskEmailAddress(targetEmail),
+      purpose: 'PASSWORD_RESET',
+      resendCount: newResendCount,
+      expiresAt: otpExpiresAt.toISOString()
+    });
+
     const otpDelivery = await sendOtpEmail(targetEmail, rawOtp, 'PASSWORD_RESET');
     if (!otpDelivery.delivered) {
       logger.error('[Auth] Resend password reset OTP email delivery failed', {
-        email: targetEmail,
+        userId: userRecord.id || null,
+        email: maskEmailAddress(targetEmail),
         provider: otpDelivery.provider,
+        status: otpDelivery.status ?? null,
         error: otpDelivery.error
+      });
+    } else {
+      logger.info('[Auth] Resend password reset OTP email sent', {
+        userId: userRecord.id || null,
+        email: maskEmailAddress(targetEmail),
+        provider: otpDelivery.provider,
+        status: otpDelivery.status ?? null,
+        messageId: otpDelivery.messageId ?? null,
+        expiresAt: otpExpiresAt.toISOString()
       });
     }
 
@@ -10573,7 +10632,7 @@ app.post('/api/agent/jobs/:id/status', createRateLimiter(120, 60_000, { bucketKe
         objectPaths,
         pool: resolveCleanupDatabasePool(),
         storageProvider: getStorageProvider()
-      }).catch((purgeErr) => {
+      }).catch((purgeErr: unknown) => {
         logger.warn('Immediate post-print document purge notice', {
           jobId: job.id,
           error: deepRedact(purgeErr)
