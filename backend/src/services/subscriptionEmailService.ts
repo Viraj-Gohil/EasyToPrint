@@ -216,7 +216,7 @@ export async function sendViaResendApi(params: {
   const apiKey = (process.env.RESEND_API_KEY || '').trim();
   const fromEmail =
     (process.env.EMAIL_FROM || '').trim() ||
-    'EasyToPrint Support <support@update.devpixel.space>';
+    'EasyToPrint Support <support@easytoprint.app>';
 
   if (!apiKey) {
     return {

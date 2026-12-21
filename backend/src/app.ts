@@ -203,6 +203,12 @@ import {
   listRecentCleanupRuns
 } from './storage/midnightCleanupJob';
 import {
+  registerPrivacyRetentionCleanupCron,
+  purgeJobDocumentsImmediately,
+  isJobDocumentExpired
+} from './storage/privacyCleanupService';
+import { sendOtpEmail, resolveOtpFromAddress } from './services/otpEmailService';
+import {
   getAdminStorageOverview,
   listAdminStorageFiles,
   listAdminCleanupHistory,
@@ -819,6 +825,11 @@ function resolveCleanupDatabasePool() {
 }
 
 registerMidnightStorageCleanupCron({
+  getPool: resolveCleanupDatabasePool,
+  getStorage: getStorageProvider
+});
+
+registerPrivacyRetentionCleanupCron({
   getPool: resolveCleanupDatabasePool,
   getStorage: getStorageProvider
 });
@@ -1697,9 +1708,13 @@ app.post('/api/auth/register', createRateLimiter(8, 60_000, { bucketKey: 'auth-r
       }
     } catch {}
 
-    const sent = await sendOtpEmailViaResend(cleanEmail, rawOtp);
-    if (!sent && process.env.NODE_ENV !== 'production') {
-      logger.info('[Auth] Verification OTP generated (email delivery unavailable in dev)', { email: cleanEmail });
+    const otpDelivery = await sendOtpEmail(cleanEmail, rawOtp, 'VERIFY_EMAIL');
+    if (!otpDelivery.delivered) {
+      logger.error('[Auth] Verification OTP email delivery failed during registration', {
+        email: cleanEmail,
+        provider: otpDelivery.provider,
+        error: otpDelivery.error
+      });
     }
 
     return res.status(201).json({
@@ -1948,9 +1963,19 @@ app.post('/api/auth/resend-email-otp', createRateLimiter(5, 60_000, { bucketKey:
       );
     }
 
-    const sent = await sendOtpEmailViaResend(cleanEmail, rawOtp);
-    if (!sent && process.env.NODE_ENV !== 'production') {
-      logger.info('[Auth] Resent verification OTP (email delivery unavailable in dev)', { email: cleanEmail });
+    const otpDelivery = await sendOtpEmail(cleanEmail, rawOtp, 'VERIFY_EMAIL');
+    if (!otpDelivery.delivered) {
+      logger.error('[Auth] Resend verification OTP email delivery failed', {
+        email: cleanEmail,
+        provider: otpDelivery.provider,
+        error: otpDelivery.error
+      });
+      if (process.env.NODE_ENV === 'production') {
+        return res.status(503).json({
+          success: false,
+          error: 'Unable to send verification email right now. Please try again shortly.'
+        });
+      }
     }
 
     return res.json({
@@ -3211,89 +3236,8 @@ app.post('/api/auth/refresh', createRateLimiter(20, 60_000, { bucketKey: 'auth-r
 });
 
 async function sendOtpEmailViaResend(toEmail: string, otpCode: string): Promise<boolean> {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey) {
-    logger.info('[Email] RESEND_API_KEY not configured. OTP email simulated locally.', { toEmail, otpCode });
-    return false;
-  }
-
-  const fromEmail = process.env.EMAIL_FROM || 'EasyToPrint Support <support@update.devpixel.space>';
-  const testAccountOwnerEmail = 'tayvi79@gmail.com';
-  if (fromEmail.includes('onboarding@resend.dev') && toEmail.toLowerCase() !== testAccountOwnerEmail) {
-    logger.info('[Email] OTP email simulated locally (Resend free test accounts restrict sending to owner tayvi79@gmail.com).', { toEmail, otpCode });
-    return false;
-  }
-
-  try {
-    const htmlContent = `
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <meta charset="utf-8">
-          <title>Verify Your EasyToPrint Account</title>
-        </head>
-        <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #F7F8F7; color: #111111; padding: 32px 16px; margin: 0;">
-          <div style="max-width: 500px; margin: 0 auto; background: #ffffff; border: 1px solid #E1E7E1; border-radius: 16px; padding: 32px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
-            <div style="text-align: center; margin-bottom: 24px;">
-              <div style="display: inline-block; width: 48px; height: 48px; background: #00B32D; color: #ffffff; border-radius: 12px; line-height: 48px; font-weight: bold; font-size: 20px; text-align: center;">🖨️</div>
-              <h2 style="margin: 16px 0 4px 0; font-size: 20px; color: #111111; font-weight: bold;">EasyToPrint Platform</h2>
-              <p style="margin: 0; font-size: 12px; color: #008F25; text-transform: uppercase; letter-spacing: 0.05em; font-weight: bold;">Email Verification</p>
-            </div>
-            
-            <h3 style="font-size: 18px; font-weight: bold; color: #111111; margin-bottom: 16px; text-align: center;">
-              Verify Your Email Address
-            </h3>
-
-            <p style="font-size: 14px; line-height: 1.6; color: #334155; margin-bottom: 24px; text-align: center;">
-              Thank you for registering with EasyToPrint. Use the verification code below to verify your email address.
-            </p>
-
-            <div style="text-align: center; margin-bottom: 28px;">
-              <div style="display: inline-block; background-color: #E8F8EC; color: #008F25; font-size: 32px; font-weight: 800; font-family: monospace; letter-spacing: 6px; padding: 16px 28px; border-radius: 12px; border: 1px solid rgba(0,179,45,0.3);">
-                ${otpCode}
-              </div>
-            </div>
-
-            <p style="font-size: 12px; line-height: 1.5; color: #646B65; margin-bottom: 16px; text-align: center;">
-              This code expires in <strong>10 minutes</strong>. If you did not request this registration, please ignore this email.
-            </p>
-
-            <hr style="border: none; border-top: 1px solid #E1E7E1; margin: 24px 0;">
-
-            <p style="font-size: 11px; color: #646B65; text-align: center; margin: 0;">
-              EasyToPrint Team · 256-bit TLS Encrypted · Modern Print Shop Operations
-            </p>
-          </div>
-        </body>
-      </html>
-    `;
-
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        from: fromEmail,
-        to: [toEmail],
-        subject: 'Verify Your EasyToPrint Account',
-        html: htmlContent
-      })
-    });
-
-    const data = (await res.json()) as any;
-    if (!res.ok) {
-      logger.warn('[Resend Email] Resend API returned non-OK status for OTP email. Local simulation:', { status: res.status, error: data });
-      return false;
-    }
-
-    logger.info('[Resend Email] OTP email sent successfully via Resend API', { toEmail, emailId: data?.id });
-    return true;
-  } catch (err) {
-    logger.warn('[Resend Email] Exception while sending OTP email via Resend, falling back:', { error: deepRedact(err) });
-    return false;
-  }
+  const res = await sendOtpEmail(toEmail, otpCode, 'VERIFY_EMAIL');
+  return res.delivered;
 }
 
 async function sendPasswordResetEmailViaResend(toEmail: string, resetLink: string): Promise<boolean> {
@@ -3303,14 +3247,7 @@ async function sendPasswordResetEmailViaResend(toEmail: string, resetLink: strin
     return false;
   }
 
-  const fromEmail = process.env.EMAIL_FROM || 'EasyToPrint Support <support@update.devpixel.space>';
-
-  // Resend free tier test accounts only allow sending to the account owner email (tayvi79@gmail.com) when using onboarding@resend.dev
-  const testAccountOwnerEmail = 'tayvi79@gmail.com';
-  if (fromEmail.includes('onboarding@resend.dev') && toEmail.toLowerCase() !== testAccountOwnerEmail) {
-    logger.info('[Email] Password reset email simulated locally (Resend free test accounts restrict sending to owner tayvi79@gmail.com).', { toEmail, resetLink });
-    return false;
-  }
+  const fromEmail = resolveOtpFromAddress();
 
   const canonicalSiteUrl = getCanonicalSiteUrl();
 
@@ -3461,11 +3398,15 @@ app.post('/api/auth/forgot-password', createRateLimiter(5, 15 * 60_000, { bucket
         }
       }
 
-      const sent = await sendOtpEmailViaResend(targetEmail, rawOtp);
-      if (!sent && process.env.NODE_ENV !== 'production') {
-        logger.info(`[Auth] Password reset email OTP generated (dev delivery fallback)`, { email: targetEmail });
+      const otpDelivery = await sendOtpEmail(targetEmail, rawOtp, 'PASSWORD_RESET');
+      if (!otpDelivery.delivered) {
+        logger.error('[Auth] Password reset OTP email delivery failed', {
+          email: targetEmail,
+          provider: otpDelivery.provider,
+          error: otpDelivery.error
+        });
       } else {
-        logger.info(`[Auth] Password reset email OTP generated for ${targetEmail}`, { expiresAt: otpExpiresAt.toISOString() });
+        logger.info(`[Auth] Password reset email OTP sent for ${targetEmail}`, { expiresAt: otpExpiresAt.toISOString() });
       }
     }
   } catch (err) {
@@ -3725,11 +3666,18 @@ app.post('/api/auth/resend-reset-otp', createRateLimiter(5, 15 * 60_000, { bucke
       });
     }
 
-    await sendOtpEmailViaResend(targetEmail, rawOtp);
+    const otpDelivery = await sendOtpEmail(targetEmail, rawOtp, 'PASSWORD_RESET');
+    if (!otpDelivery.delivered) {
+      logger.error('[Auth] Resend password reset OTP email delivery failed', {
+        email: targetEmail,
+        provider: otpDelivery.provider,
+        error: otpDelivery.error
+      });
+    }
 
     return res.json({
       success: true,
-      message: 'New verification code sent to your email address.'
+      message: 'If an account is registered with this email address, a new verification code has been sent.'
     });
   } catch (err) {
     logger.error('Resend reset OTP failed:', { error: deepRedact(err) });
@@ -10516,6 +10464,17 @@ app.post('/api/agent/jobs/:id/status', createRateLimiter(120, 60_000, { bucketKe
   if (job.claimedBy !== agentId) {
     return res.status(403).json({ success: false, error: 'Job is not claimed by this agent.' });
   }
+  if (
+    ['COMPLETED', 'PRINTED', 'CANCELLED'].includes(String(job.printStatus || '').toUpperCase()) ||
+    Boolean((job as any).documentDeletedAt) ||
+    isJobDocumentExpired(job.createdAt)
+  ) {
+    return res.status(410).json({
+      success: false,
+      code: 'DOCUMENT_EXPIRED_OR_DELETED',
+      error: 'Document has expired or been permanently deleted under the 24-hour privacy policy.'
+    });
+  }
   if (status === job.printStatus) {
     return res.json({ success: true, jobId: req.params.id, newStatus: status, updatedAt: job.updatedAt });
   }
@@ -10530,6 +10489,13 @@ app.post('/api/agent/jobs/:id/status', createRateLimiter(120, 60_000, { bucketKe
     FAILED: ['QUEUED', 'COMPLETED']
   };
   const retrySafe = body.retrySafe === true;
+  if (job.printStatus === 'FAILED' && status === 'QUEUED' && isJobDocumentExpired(job.createdAt)) {
+    return res.status(410).json({
+      success: false,
+      code: 'DOCUMENT_RETENTION_EXPIRED',
+      error: 'Failed print retry rejected: the 24-hour document retention window has expired.'
+    });
+  }
   if (
     job.paymentStatus !== 'SUCCESS' ||
     (status !== job.printStatus &&
@@ -10597,6 +10563,22 @@ app.post('/api/agent/jobs/:id/status', createRateLimiter(120, 60_000, { bucketKe
       } catch {
         // Non-critical mirror write
       }
+    }
+    if (status === 'COMPLETED') {
+      const objectPaths = (job.files || [])
+        .map((f: any) => String(f?.objectPath || '').trim())
+        .filter(Boolean);
+      await purgeJobDocumentsImmediately({
+        jobId: job.id,
+        objectPaths,
+        pool: resolveCleanupDatabasePool(),
+        storageProvider: getStorageProvider()
+      }).catch((purgeErr) => {
+        logger.warn('Immediate post-print document purge notice', {
+          jobId: job.id,
+          error: deepRedact(purgeErr)
+        });
+      });
     }
     emitShopQueueEvent(canonJobShop || job.shopId, {
       type: 'JOB_UPDATED',
@@ -10677,6 +10659,18 @@ app.post('/api/shops/:shopId/print-jobs/:jobId/reconcile', createRateLimiter(30,
       }
     }
 
+    if (action === 'CONFIRM_PRINTED') {
+      const objectPaths = (updatedJob.files || [])
+        .map((f: any) => String(f?.objectPath || '').trim())
+        .filter(Boolean);
+      await purgeJobDocumentsImmediately({
+        jobId,
+        objectPaths,
+        pool: resolveCleanupDatabasePool(),
+        storageProvider: getStorageProvider()
+      }).catch(() => {});
+    }
+
     logger.info(`Shop owner reconciled job ${jobId} with action ${action}`);
     return res.json({ success: true, jobId, printStatus: targetStatus, action });
   } catch (error: any) {
@@ -10728,6 +10722,17 @@ app.get('/api/agent/jobs/:id/download-url', createRateLimiter(60, 60_000, { buck
   if (job.claimedBy !== agentId) {
     return res.status(403).json({ success: false, error: 'Job is not claimed by this agent.' });
   }
+  if (
+    ['COMPLETED', 'PRINTED', 'CANCELLED'].includes(String(job.printStatus || '').toUpperCase()) ||
+    Boolean((job as any).documentDeletedAt) ||
+    isJobDocumentExpired(job.createdAt)
+  ) {
+    return res.status(410).json({
+      success: false,
+      code: 'DOCUMENT_EXPIRED_OR_DELETED',
+      error: 'Document has expired or been permanently deleted under the 24-hour privacy policy.'
+    });
+  }
 
   const requestedFileId = typeof req.query.fileId === 'string' ? req.query.fileId : '';
   const jobFile = requestedFileId
@@ -10777,7 +10782,10 @@ app.get('/api/agent/jobs/:id/download-url', createRateLimiter(60, 60_000, { buck
         }
         const exists = await r2.verifyObjectExists(objectPath);
         if (!exists) continue;
-        const ttl = r2.getDefaultSignedUrlExpiry();
+        const remainingSec = job.createdAt
+          ? Math.max(1, Math.floor((Date.parse(job.createdAt) + 24 * 60 * 60 * 1000 - Date.now()) / 1000))
+          : r2.getDefaultSignedUrlExpiry();
+        const ttl = Math.max(1, Math.min(r2.getDefaultSignedUrlExpiry(), remainingSec));
         const signed = await r2.createSignedUrl(objectPath, ttl);
         res.setHeader('Cache-Control', 'private, no-store, max-age=0');
         res.setHeader('Pragma', 'no-cache');
@@ -10797,7 +10805,11 @@ app.get('/api/agent/jobs/:id/download-url', createRateLimiter(60, 60_000, { buck
       } else {
         const exists = await supabase.verifyObjectExists(objectPath);
         if (!exists) continue;
-        const signed = await supabase.createSignedUrl(objectPath, 300);
+        const remainingSec = job.createdAt
+          ? Math.max(1, Math.floor((Date.parse(job.createdAt) + 24 * 60 * 60 * 1000 - Date.now()) / 1000))
+          : 300;
+        const ttl = Math.max(1, Math.min(300, remainingSec));
+        const signed = await supabase.createSignedUrl(objectPath, ttl);
         res.setHeader('Cache-Control', 'private, no-store, max-age=0');
         res.setHeader('Pragma', 'no-cache');
         return res.status(200).json({
@@ -10811,7 +10823,7 @@ app.get('/api/agent/jobs/:id/download-url', createRateLimiter(60, 60_000, { buck
           storageProvider: 'supabase',
           signedUrl: signed.signedUrl,
           expiresAt: signed.expiresAt.toISOString(),
-          expiresInSeconds: 300
+          expiresInSeconds: ttl
         });
       }
     }
@@ -10875,6 +10887,17 @@ app.get('/api/agent/jobs/:id/file', createRateLimiter(60, 60_000, { bucketKey: '
   }
   if (job.claimedBy !== agentId) {
     return res.status(403).json({ success: false, error: 'Job is not claimed by this agent.' });
+  }
+  if (
+    ['COMPLETED', 'PRINTED', 'CANCELLED'].includes(String(job.printStatus || '').toUpperCase()) ||
+    Boolean((job as any).documentDeletedAt) ||
+    isJobDocumentExpired(job.createdAt)
+  ) {
+    return res.status(410).json({
+      success: false,
+      code: 'DOCUMENT_EXPIRED_OR_DELETED',
+      error: 'Document has expired or been permanently deleted under the 24-hour privacy policy.'
+    });
   }
 
   const requestedFileId = typeof req.query.fileId === 'string' ? req.query.fileId : '';
@@ -12148,13 +12171,21 @@ app.post('/api/internal/cron/midnight-storage-cleanup', createRateLimiter(10, 60
       });
     }
 
+    const dryRun =
+      req.body?.dryRun === true ||
+      String(req.query.dryRun || '').toLowerCase() === 'true' ||
+      req.query.dryRun === '1';
+
     const result = await executeMidnightStorageCleanup({
       triggerSource: 'AUTHENTICATED_CRON_HTTP',
       triggeredBy: 'Cron (HTTP)',
+      dryRun,
       pool: resolveCleanupDatabasePool(),
       storageProvider: getStorageProvider()
     });
-    invalidateAdminStorageCache();
+    if (!dryRun) {
+      invalidateAdminStorageCache();
+    }
 
     const httpStatus = result.status === 'FAILED' ? 500 : 200;
     return res.status(httpStatus).json({
@@ -12269,14 +12300,22 @@ app.post(
         triggeredBy
       });
 
+      const dryRun =
+        req.body?.dryRun === true ||
+        String(req.query.dryRun || '').toLowerCase() === 'true' ||
+        req.query.dryRun === '1';
+
       const result = await executeMidnightStorageCleanup({
         triggerSource: 'MANUAL_ADMIN',
         triggeredBy,
+        dryRun,
         pool: resolveCleanupDatabasePool(),
         storageProvider: getStorageProvider()
       });
 
-      invalidateAdminStorageCache();
+      if (!dryRun) {
+        invalidateAdminStorageCache();
+      }
 
       logger.info('Manual Super Admin Supabase Storage cleanup completed', {
         runId: result.runId,
