@@ -58,7 +58,7 @@ export interface AdminStorageBucketInfo {
   exists: boolean;
   status: 'Active' | 'Not Found' | 'Error';
   serviceRoleConfigured: boolean;
-  inventorySource: 'SUPABASE_STORAGE_API' | 'SUPABASE_POSTGRES_STORAGE_SCHEMA';
+  inventorySource: 'CLOUDFLARE_R2_API' | 'SUPABASE_STORAGE_API' | 'SUPABASE_POSTGRES_STORAGE_SCHEMA';
   fileSizeLimitBytes: number | null;
   allowedMimeTypes: string[] | null;
   createdAt: string | null;
@@ -510,12 +510,15 @@ export async function getLiveBucketInventory(
   }
 
   const serviceRoleConfigured = storageProvider.isConfigured();
+  const isR2Provider = storageProvider?.constructor?.name === 'R2StorageService';
   let bucketMeta: BucketMetadataResult;
   let rawObjects: Array<DiscoveredStorageObject & { mimeType?: string | null; id?: string | null }> = [];
-  let inventorySource: 'SUPABASE_STORAGE_API' | 'SUPABASE_POSTGRES_STORAGE_SCHEMA' = 'SUPABASE_STORAGE_API';
+  let inventorySource: AdminStorageBucketInfo['inventorySource'] = isR2Provider
+    ? 'CLOUDFLARE_R2_API'
+    : 'SUPABASE_STORAGE_API';
 
   if (serviceRoleConfigured) {
-    inventorySource = 'SUPABASE_STORAGE_API';
+    inventorySource = isR2Provider ? 'CLOUDFLARE_R2_API' : 'SUPABASE_STORAGE_API';
     if (typeof storageProvider.getBucketMetadata === 'function') {
       bucketMeta = await storageProvider.getBucketMetadata(bucket);
     } else {
@@ -1185,8 +1188,10 @@ export async function getAdminStorageCronStatus(
 
   let warning: string | null = null;
   if (!serviceRoleConfigured) {
-    warning =
-      'SUPABASE_SERVICE_ROLE_KEY is not configured in the server environment. Scheduled and manual deletions require server-side service-role credentials.';
+    const isR2Provider = storageProvider?.constructor?.name === 'R2StorageService';
+    warning = isR2Provider
+      ? 'Cloudflare R2 credentials (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY) are not configured in the server environment.'
+      : 'Storage service-role credentials are not configured in the server environment. Scheduled and manual deletions require server-side credentials.';
   } else if (!active) {
     warning = 'Automatic midnight cleanup scheduler is currently inactive.';
   } else if (lastExecution && lastExecution.status === 'Failed') {

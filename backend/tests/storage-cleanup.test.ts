@@ -11,6 +11,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import { MockStorageService } from '../src/storage/supabaseStorage';
+import { R2StorageService } from '../src/storage/r2Storage';
 import {
   MIDNIGHT_CLEANUP_CRON_EXPRESSION,
   MIDNIGHT_CLEANUP_TIMEZONE,
@@ -18,6 +19,7 @@ import {
   MIDNIGHT_CLEANUP_UTC_LABEL,
   formatIstTimestamp,
   classifyStorageObjectForCleanup,
+  getDesignatedPrintCleanupBuckets,
   executeMidnightStorageCleanup,
   registerMidnightStorageCleanupCron,
   stopMidnightStorageCleanupCron,
@@ -45,9 +47,11 @@ interface MockDbState {
     payment_status: string;
     payment_order_status: string | null;
     reconciliation_needed: boolean;
+    retention_expires_at?: Date | null;
   }>;
   stagedCheckoutFiles: Array<{
     id: string;
+    shop_id?: string;
     checkout_session_id: string;
     linked_job_id: string | null;
     object_path: string;
@@ -57,7 +61,15 @@ interface MockDbState {
     agent_payment_status: string | null;
     payment_order_status: string | null;
     reconciliation_needed: boolean;
+    created_at?: Date | null;
   }>;
+  shops?: Array<{
+    id: string;
+    auto_delete_enabled: boolean;
+    retention_hours: number | null;
+    file_retention_days: number | null;
+  }>;
+  defaultFileRetentionHours?: number;
   paymentOrders: Array<{ id: string; status: string; amount_minor: number }>;
   cleanupRuns: any[];
 }
@@ -78,6 +90,47 @@ function createMockQueryablePool(state: MockDbState): QueryablePool {
       if (normalized.startsWith('SELECT pg_advisory_unlock')) {
         state.advisoryLockHeld = false;
         return { rows: [{ pg_advisory_unlock: true }], rowCount: 1 };
+      }
+
+      if (normalized.startsWith('SELECT default_file_retention_hours FROM public.platform_policies')) {
+        return {
+          rows: [{ default_file_retention_hours: state.defaultFileRetentionHours ?? 48 }],
+          rowCount: 1
+        };
+      }
+
+      if (normalized.includes('FROM public.shops')) {
+        const rows = (state.shops || []).map((s) => ({
+          shop_id: s.id,
+          auto_delete_enabled: s.auto_delete_enabled,
+          retention_hours: s.retention_hours,
+          file_retention_days: s.file_retention_days
+        }));
+        return { rows, rowCount: rows.length };
+      }
+
+      if (normalized.includes('retention_expires_at > NOW()') && normalized.includes('FROM public.uploaded_files')) {
+        const now = Date.now();
+        const rows = state.uploadedFiles
+          .filter((f) => f.upload_state !== 'DELETED' && f.retention_expires_at && f.retention_expires_at.getTime() > now)
+          .map((f) => ({
+            file_id: f.id,
+            job_id: f.job_id,
+            object_path: f.object_path
+          }));
+        return { rows, rowCount: rows.length };
+      }
+
+      if (normalized.includes('FROM public.staged_checkout_files') && normalized.includes('created_at IS NOT NULL')) {
+        const rows = state.stagedCheckoutFiles
+          .filter((sf) => sf.upload_status !== 'DELETED' && sf.created_at)
+          .map((sf) => ({
+            file_id: sf.id,
+            shop_id: sf.shop_id || 'shop-1',
+            object_path: sf.object_path,
+            created_at: sf.created_at
+          }));
+        return { rows, rowCount: rows.length };
       }
 
       if (normalized.includes('FROM public.print_agent_jobs')) {
@@ -565,37 +618,175 @@ async function runCleanupTests() {
     assert.strictEqual(getMidnightCleanupCronStatus().active, false);
   });
 
-  // Test 7: Static codebase verification on server.ts — confirms ONLY ONE cleanup cron remains
-  await runTest('7. server.ts contains ONLY the single midnight IST cleanup cron (no legacy 5-min or setTimeout workers)', () => {
-    const serverSource = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  // Test 7: Static codebase verification on src/app.ts — confirms ONLY ONE cleanup cron remains
+  await runTest('7. src/app.ts contains ONLY the single midnight IST cleanup cron (no legacy 5-min or setTimeout workers)', () => {
+    const appSource = fs.readFileSync(path.resolve(process.cwd(), 'src/app.ts'), 'utf8');
 
-    const registrationMatches = serverSource.match(/^\s*registerMidnightStorageCleanupCron\(/gm) || [];
-    assert.strictEqual(registrationMatches.length, 1, 'Expected exactly 1 registerMidnightStorageCleanupCron() call in server.ts');
+    const registrationMatches = appSource.match(/^\s*registerMidnightStorageCleanupCron\(/gm) || [];
+    assert.strictEqual(registrationMatches.length, 1, 'Expected exactly 1 registerMidnightStorageCleanupCron() call in src/app.ts');
 
     assert.ok(
-      !serverSource.includes('runAutomaticDocumentRetentionCleanup'),
+      !appSource.includes('runAutomaticDocumentRetentionCleanup'),
       'Legacy 5-minute runAutomaticDocumentRetentionCleanup must be completely removed'
     );
     assert.ok(
-      !serverSource.includes('getMsUntilNextMidnightIST'),
+      !appSource.includes('getMsUntilNextMidnightIST'),
       'Legacy setTimeout-based getMsUntilNextMidnightIST must be completely removed'
     );
     assert.ok(
-      !serverSource.includes('runMidnightIstStorageCleanupJob'),
+      !appSource.includes('runMidnightIstStorageCleanupJob'),
       'Legacy runMidnightIstStorageCleanupJob must be completely removed'
     );
     assert.ok(
-      !/\b5 \* 60 \* 1000\b/.test(serverSource),
-      'Legacy 5-minute cleanup interval must not exist in server.ts'
+      !/setInterval\([\s\S]{0,120}\b5 \* 60 \* 1000\b/.test(appSource),
+      'Legacy 5-minute cleanup interval must not exist in src/app.ts'
     );
     assert.ok(
-      !/setInterval\([^)]*(cleanup|retention|storage)/i.test(serverSource),
-      'No secondary setInterval storage/retention cleanup worker may exist in server.ts'
+      !/setInterval\([^)]*(cleanup|retention|storage)/i.test(appSource),
+      'No secondary setInterval storage/retention cleanup worker may exist in src/app.ts'
     );
     assert.ok(
-      serverSource.includes('/api/internal/cron/midnight-storage-cleanup'),
+      appSource.includes('/api/internal/cron/midnight-storage-cleanup'),
       'Authenticated internal cron endpoint must be registered'
     );
+  });
+
+  // Test 8: Retention policy enforcement, R2 bucket resolution, and dry-run mode
+  await runTest('8. Retention policy protects unexpired files & dry-run previews without deleting', async () => {
+    const TEST_BUCKET = 'easytoprint-files';
+    const storage = new MockStorageService(TEST_BUCKET);
+    storage.createTestBucket(TEST_BUCKET);
+
+    const r2Provider = new R2StorageService({
+      accountId: 'test-account',
+      accessKeyId: 'test-key',
+      secretAccessKey: 'test-secret',
+      bucket: 'easytoprint-files'
+    });
+    assert.deepStrictEqual(getDesignatedPrintCleanupBuckets(r2Provider), ['easytoprint-files']);
+
+    const unexpiredCompleted = 'shops/shop-1/jobs/job-done-recent/files/recent.pdf';
+    const expiredCompleted = 'shops/shop-1/jobs/job-done-old/files/old.pdf';
+    const unexpiredStaged = 'shops/shop-1/jobs/sess-fresh/files/fresh.pdf';
+    const expiredStaged = 'shops/shop-1/jobs/sess-stale/files/stale.pdf';
+    const disabledShopFile = 'shops/shop-disabled/jobs/job-done-disabled/files/keep.pdf';
+
+    storage.putRawObject(TEST_BUCKET, unexpiredCompleted, Buffer.from('recent-pdf'), 'application/pdf');
+    storage.putRawObject(TEST_BUCKET, expiredCompleted, Buffer.from('old-pdf'), 'application/pdf');
+    storage.putRawObject(TEST_BUCKET, unexpiredStaged, Buffer.from('fresh-staged'), 'application/pdf');
+    storage.putRawObject(TEST_BUCKET, expiredStaged, Buffer.from('stale-staged'), 'application/pdf');
+    storage.putRawObject(TEST_BUCKET, disabledShopFile, Buffer.from('keep-shop-disabled'), 'application/pdf');
+
+    const dbState: MockDbState = {
+      advisoryLockAvailable: true,
+      advisoryLockHeld: false,
+      failSafetyQuery: false,
+      defaultFileRetentionHours: 48,
+      shops: [
+        { id: 'shop-1', auto_delete_enabled: true, retention_hours: 48, file_retention_days: 2 },
+        { id: 'shop-disabled', auto_delete_enabled: false, retention_hours: 48, file_retention_days: 2 }
+      ],
+      printAgentJobs: [],
+      uploadedFiles: [
+        {
+          id: 'uf-recent',
+          job_id: 'job-done-recent',
+          object_path: unexpiredCompleted,
+          upload_state: 'VERIFIED',
+          print_status: 'COMPLETED',
+          payment_status: 'SUCCESS',
+          payment_order_status: 'PAID',
+          reconciliation_needed: false,
+          retention_expires_at: new Date(Date.now() + 24 * 3600_000)
+        },
+        {
+          id: 'uf-old',
+          job_id: 'job-done-old',
+          object_path: expiredCompleted,
+          upload_state: 'VERIFIED',
+          print_status: 'COMPLETED',
+          payment_status: 'SUCCESS',
+          payment_order_status: 'PAID',
+          reconciliation_needed: false,
+          retention_expires_at: new Date(Date.now() - 2 * 3600_000)
+        }
+      ],
+      stagedCheckoutFiles: [
+        {
+          id: 'sf-fresh',
+          shop_id: 'shop-1',
+          checkout_session_id: 'sess-fresh',
+          linked_job_id: null,
+          object_path: unexpiredStaged,
+          upload_status: 'VERIFIED',
+          storage_verified: true,
+          agent_print_status: null,
+          agent_payment_status: null,
+          payment_order_status: null,
+          reconciliation_needed: false,
+          created_at: new Date(Date.now() - 1 * 3600_000)
+        },
+        {
+          id: 'sf-stale',
+          shop_id: 'shop-1',
+          checkout_session_id: 'sess-stale',
+          linked_job_id: null,
+          object_path: expiredStaged,
+          upload_status: 'VERIFIED',
+          storage_verified: true,
+          agent_print_status: null,
+          agent_payment_status: null,
+          payment_order_status: null,
+          reconciliation_needed: false,
+          created_at: new Date(Date.now() - 72 * 3600_000)
+        }
+      ],
+      paymentOrders: [],
+      cleanupRuns: []
+    };
+
+    const pool = createMockQueryablePool(dbState);
+
+    // Dry-run must preview eligible deletions without deleting anything or writing cleanupRuns
+    const dryResult = await executeMidnightStorageCleanup({
+      triggerSource: 'MANUAL_ADMIN',
+      dryRun: true,
+      storageProvider: storage,
+      pool,
+      buckets: [TEST_BUCKET]
+    });
+
+    assert.strictEqual(dryResult.dryRun, true);
+    assert.strictEqual(dryResult.totalDiscovered, 5);
+    assert.strictEqual(dryResult.totalEligible, 2);
+    assert.strictEqual(dryResult.totalDeleted, 0);
+    assert.strictEqual(dryResult.totalSkipped, 3);
+    assert.ok(dryResult.estimatedReclaimableBytes > 0);
+    assert.strictEqual(dryResult.wouldDeleteSamples.length, 2);
+    assert.strictEqual(dbState.cleanupRuns.length, 0, 'Dry-run must not pollute storage_cleanup_runs');
+    assert.strictEqual(storage.has(expiredCompleted, TEST_BUCKET), true);
+    assert.strictEqual(storage.has(expiredStaged, TEST_BUCKET), true);
+
+    // Real run deletes ONLY the 2 expired finalized/abandoned files and preserves the 3 protected files
+    const realResult = await executeMidnightStorageCleanup({
+      triggerSource: 'SCHEDULED_CRON',
+      storageProvider: storage,
+      pool,
+      buckets: [TEST_BUCKET]
+    });
+
+    assert.strictEqual(realResult.dryRun, false);
+    assert.strictEqual(realResult.status, 'COMPLETED');
+    assert.strictEqual(realResult.totalDeleted, 2);
+    assert.strictEqual(realResult.totalSkipped, 3);
+    assert.strictEqual(realResult.skipSummary.RETENTION_NOT_EXPIRED, 2);
+    assert.strictEqual(realResult.skipSummary.SHOP_AUTO_DELETE_DISABLED, 1);
+    assert.strictEqual(storage.has(unexpiredCompleted, TEST_BUCKET), true);
+    assert.strictEqual(storage.has(unexpiredStaged, TEST_BUCKET), true);
+    assert.strictEqual(storage.has(disabledShopFile, TEST_BUCKET), true);
+    assert.strictEqual(storage.has(expiredCompleted, TEST_BUCKET), false);
+    assert.strictEqual(storage.has(expiredStaged, TEST_BUCKET), false);
+    assert.strictEqual(dbState.cleanupRuns.length, 1);
   });
 
   console.log('\n========================================');

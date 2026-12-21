@@ -13,7 +13,7 @@ export interface PlatformPoliciesValidationResult {
 }
 
 export const DEFAULT_PLATFORM_POLICIES: PlatformPolicies = {
-  defaultFileRetentionHours: 48,
+  defaultFileRetentionHours: 24,
   maxAllowedUploadSizeMb: 50,
   globalRateLimitPerMin: 300,
   trialDurationDays: 14,
@@ -44,8 +44,8 @@ export function validatePlatformPoliciesInput(
   const merged = { ...base, ...input };
 
   const defaultFileRetentionHours = Number(merged.defaultFileRetentionHours);
-  if (!Number.isFinite(defaultFileRetentionHours) || !Number.isInteger(defaultFileRetentionHours) || defaultFileRetentionHours < 1 || defaultFileRetentionHours > 720) {
-    return { valid: false, error: 'Default File Retention (Hours) must be a whole number between 1 and 720.' };
+  if (!Number.isFinite(defaultFileRetentionHours) || !Number.isInteger(defaultFileRetentionHours) || defaultFileRetentionHours < 1 || defaultFileRetentionHours > 24) {
+    return { valid: false, error: 'Default File Retention (Hours) must be a whole number between 1 and 24.' };
   }
 
   const maxAllowedUploadSizeMb = Number(merged.maxAllowedUploadSizeMb);

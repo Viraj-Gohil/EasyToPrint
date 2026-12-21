@@ -288,10 +288,10 @@ export class DurableGuestCheckoutRepository {
       throw new Error('sizeBytes must be a positive integer.');
     }
 
-    const defaultRetentionHours = Math.max(1, getCachedPlatformPoliciesSync().defaultFileRetentionHours || 48);
-    const retentionMs = params.retentionDays
-      ? params.retentionDays * 24 * 3600 * 1000
-      : defaultRetentionHours * 3600 * 1000;
+    const configuredHours = Math.min(24, Math.max(1, getCachedPlatformPoliciesSync().defaultFileRetentionHours || 24));
+    const requestedHours = params.retentionDays ? params.retentionDays * 24 : configuredHours;
+    const effectiveHours = Math.min(24, Math.max(1, requestedHours));
+    const retentionMs = effectiveHours * 3600 * 1000;
     const client = await this.database.connect();
     try {
       await client.query('BEGIN');

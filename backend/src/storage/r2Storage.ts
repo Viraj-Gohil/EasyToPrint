@@ -39,7 +39,7 @@ export const DEFAULT_R2_BUCKET = (process.env.R2_BUCKET_NAME || 'easytoprint-fil
 export const DEFAULT_R2_REGION = (process.env.R2_REGION || 'auto').trim() || 'auto';
 export const DEFAULT_R2_SIGNED_URL_TTL_SECONDS = (() => {
   const parsed = parseInt(process.env.R2_SIGNED_URL_EXPIRY || '300', 10);
-  return Number.isFinite(parsed) ? Math.max(60, Math.min(900, parsed)) : 300;
+  return Number.isFinite(parsed) ? Math.max(60, Math.min(300, parsed)) : 300;
 })();
 export const MAX_R2_DOCUMENT_BYTES = 50 * 1024 * 1024; // 50 MB hard ceiling
 
@@ -280,7 +280,7 @@ export class R2StorageService implements StorageProvider {
     this.region = (config.region ?? process.env.R2_REGION ?? DEFAULT_R2_REGION).trim() || 'auto';
     const rawExpiry = config.signedUrlExpirySeconds ?? parseInt(process.env.R2_SIGNED_URL_EXPIRY || String(DEFAULT_R2_SIGNED_URL_TTL_SECONDS), 10);
     this.defaultSignedUrlExpirySeconds = Number.isFinite(rawExpiry)
-      ? Math.max(60, Math.min(900, rawExpiry))
+      ? Math.max(60, Math.min(300, rawExpiry))
       : 300;
     this.endpoint = (
       config.endpoint ??
@@ -396,7 +396,7 @@ export class R2StorageService implements StorageProvider {
   ): Promise<SignedUrlResult> {
     const client = this.requireClient();
     const cleanKey = objectPath.replace(/^\/+/, '');
-    const ttl = Math.max(60, Math.min(900, expiresInSeconds));
+    const ttl = Math.max(1, Math.min(300, expiresInSeconds));
     const command = new GetObjectCommand({
       Bucket: this.bucket,
       Key: cleanKey,

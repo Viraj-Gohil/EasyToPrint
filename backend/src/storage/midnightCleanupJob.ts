@@ -30,6 +30,7 @@ import {
   type StorageProvider
 } from './supabaseStorage';
 import { logger, deepRedact } from '../utils/security';
+import { assertBackupBucketIsolation } from './privacyCleanupService';
 
 export const MIDNIGHT_CLEANUP_CRON_EXPRESSION = '0 0 * * *';
 export const MIDNIGHT_CLEANUP_TIMEZONE = 'Asia/Kolkata';
@@ -38,6 +39,10 @@ export const MIDNIGHT_CLEANUP_UTC_LABEL = '18:30 UTC (previous day)';
 export const MIDNIGHT_CLEANUP_ADVISORY_LOCK_KEY = 884210099;
 
 export const ACTIVE_PROTECTED_PRINT_STATUSES = [
+  'ACTIVE',
+  'PAID',
+  'READY',
+  'DISPATCHED',
   'PENDING',
   'QUEUED',
   'ASSIGNED',
@@ -114,6 +119,7 @@ export interface ProtectedPrintJobContext {
   protectedJobReasons: Map<string, string>;
   protectedFileIds: Set<string>;
   protectedFileReasons: Map<string, string>;
+  disabledAutoDeleteShopIds?: Set<string>;
 }
 
 export interface StorageClassificationResult {
@@ -137,6 +143,7 @@ export interface CleanupFailureDetail {
 
 export interface MidnightCleanupExecutionResult {
   runId: string;
+  dryRun: boolean;
   triggerSource: CleanupTriggerSource;
   executionType: 'AUTOMATIC' | 'MANUAL';
   triggeredBy: string;
@@ -157,10 +164,12 @@ export interface MidnightCleanupExecutionResult {
   totalSkipped: number;
   totalFailed: number;
   reclaimedBytes: number;
+  estimatedReclaimableBytes: number;
   dbUploadedFilesUpdated: number;
   dbStagedFilesUpdated: number;
   skipSummary: Record<string, number>;
   skippedSamples: SkippedObjectDetail[];
+  wouldDeleteSamples: string[];
   failureReasons: CleanupFailureDetail[];
   error?: string;
 }
@@ -168,6 +177,7 @@ export interface MidnightCleanupExecutionResult {
 export interface ExecuteMidnightCleanupOptions {
   triggerSource?: CleanupTriggerSource;
   triggeredBy?: string;
+  dryRun?: boolean;
   storageProvider?: StorageProvider;
   pool?: QueryablePool | null;
   buckets?: string[];
@@ -262,13 +272,10 @@ export function getDesignatedPrintCleanupBuckets(storageProvider?: StorageProvid
     }
   }
 
-  const primary = storageProvider?.getPrimaryBucket?.() || DEFAULT_STORAGE_BUCKET || 'print-documents';
+  const activeProvider = storageProvider || getStorageProvider();
   const r2Bucket = (process.env.R2_BUCKET_NAME || 'easytoprint-files').trim();
-  if (primary === r2Bucket) {
-    return [primary];
-  }
-  // Include legacy fallback bucket ('user-files') used by earlier Supabase uploads if it exists.
-  return Array.from(new Set([primary, 'user-files'].filter(Boolean)));
+  const primary = activeProvider?.getPrimaryBucket?.() || r2Bucket || DEFAULT_STORAGE_BUCKET;
+  return [primary];
 }
 
 /**
@@ -467,11 +474,98 @@ export async function loadProtectedPrintJobObjects(pool: QueryablePool): Promise
     protectedJobIds: new Set<string>(),
     protectedJobReasons: new Map<string, string>(),
     protectedFileIds: new Set<string>(),
-    protectedFileReasons: new Map<string, string>()
+    protectedFileReasons: new Map<string, string>(),
+    disabledAutoDeleteShopIds: new Set<string>()
   };
 
   const activeStatuses = Array.from(ACTIVE_PROTECTED_PRINT_STATUSES);
   const terminalStatuses = Array.from(TERMINAL_PRINT_STATUSES);
+
+  // 0. Load platform default retention hours & per-shop retention overrides (fail-closed on unexpected DB error)
+  let defaultRetentionHours = 48;
+  const shopRetentionHours = new Map<string, number>();
+
+  try {
+    const policyRes = await pool.query(
+      `SELECT default_file_retention_hours FROM public.platform_policies LIMIT 1`
+    );
+    const rawHours = Number(policyRes.rows?.[0]?.default_file_retention_hours);
+    if (Number.isFinite(rawHours) && rawHours > 0) {
+      defaultRetentionHours = rawHours;
+    }
+  } catch (err: any) {
+    if (!isUndefinedTableOrColumnError(err)) {
+      throw new Error(`Retention policy check failed on platform_policies: ${err?.message || err}`);
+    }
+  }
+
+  try {
+    const shopsRes = await pool.query(
+      `SELECT id::text AS shop_id, auto_delete_enabled, retention_hours, file_retention_days
+       FROM public.shops`
+    );
+    for (const row of shopsRes.rows || []) {
+      const shopId = String(row.shop_id || '').trim();
+      if (!shopId) continue;
+      if (row.auto_delete_enabled === false) {
+        ctx.disabledAutoDeleteShopIds?.add(shopId);
+      }
+      const hours = Number(row.retention_hours);
+      const days = Number(row.file_retention_days);
+      if (Number.isFinite(hours) && hours > 0) {
+        shopRetentionHours.set(shopId, hours);
+      } else if (Number.isFinite(days) && days > 0) {
+        shopRetentionHours.set(shopId, days * 24);
+      }
+    }
+  } catch (err: any) {
+    if (!isUndefinedTableOrColumnError(err)) {
+      throw new Error(`Shop retention check failed on shops: ${err?.message || err}`);
+    }
+  }
+
+  // 0b. Protect uploaded_files whose retention_expires_at has not yet expired
+  try {
+    const unexpiredUploadedRes = await pool.query(
+      `SELECT id::text AS file_id, job_id::text AS job_id, object_path
+       FROM public.uploaded_files
+       WHERE upload_state != 'DELETED'
+         AND retention_expires_at IS NOT NULL
+         AND retention_expires_at > NOW()`
+    );
+    for (const row of unexpiredUploadedRes.rows || []) {
+      addProtectedPath(ctx, row.object_path, 'RETENTION_NOT_EXPIRED');
+      addProtectedFile(ctx, row.file_id, 'RETENTION_NOT_EXPIRED');
+    }
+  } catch (err: any) {
+    if (!isUndefinedTableOrColumnError(err)) {
+      throw new Error(`Retention expiry check failed on uploaded_files: ${err?.message || err}`);
+    }
+  }
+
+  // 0c. Protect staged_checkout_files still within shop/platform retention window
+  try {
+    const stagedRetentionRes = await pool.query(
+      `SELECT id::text AS file_id, shop_id::text AS shop_id, object_path, created_at
+       FROM public.staged_checkout_files
+       WHERE upload_status != 'DELETED'
+         AND created_at IS NOT NULL`
+    );
+    const nowMs = Date.now();
+    for (const row of stagedRetentionRes.rows || []) {
+      const shopId = String(row.shop_id || '').trim();
+      const retentionHrs = shopRetentionHours.get(shopId) ?? defaultRetentionHours;
+      const createdAtMs = new Date(row.created_at).getTime();
+      if (Number.isFinite(createdAtMs) && createdAtMs + retentionHrs * 3600_000 > nowMs) {
+        addProtectedPath(ctx, row.object_path, 'RETENTION_NOT_EXPIRED');
+        addProtectedFile(ctx, row.file_id, 'RETENTION_NOT_EXPIRED');
+      }
+    }
+  } catch (err: any) {
+    if (!isUndefinedTableOrColumnError(err)) {
+      throw new Error(`Retention expiry check failed on staged_checkout_files: ${err?.message || err}`);
+    }
+  }
 
   // 1. Active, retryable-failed, or paid/unresolved-payment jobs in `public.print_agent_jobs`
   try {
@@ -648,6 +742,11 @@ function resolveActiveJobProtectionReason(
   protectedCtx: ProtectedPrintJobContext
 ): string | null {
   const normalized = objectPath.replace(/^\/+/, '');
+  const shopMatch = normalized.match(/^shops\/([^/]+)\//i);
+  if (shopMatch && protectedCtx.disabledAutoDeleteShopIds?.has(shopMatch[1])) {
+    return 'SHOP_AUTO_DELETE_DISABLED';
+  }
+
   const exactReason = protectedCtx.protectedPaths.get(normalized);
   if (exactReason) {
     return exactReason;
@@ -890,6 +989,7 @@ export async function executeMidnightStorageCleanup(
   options: ExecuteMidnightCleanupOptions = {}
 ): Promise<MidnightCleanupExecutionResult> {
   const runId = crypto.randomUUID();
+  const dryRun = Boolean(options.dryRun);
   const triggerSource: CleanupTriggerSource = options.triggerSource || 'SCHEDULED_CRON';
   const executionType: 'AUTOMATIC' | 'MANUAL' = triggerSource === 'MANUAL_ADMIN' ? 'MANUAL' : 'AUTOMATIC';
   const triggeredBy =
@@ -910,6 +1010,7 @@ export async function executeMidnightStorageCleanup(
     const completedAt = new Date();
     return {
       runId,
+      dryRun,
       triggerSource,
       executionType,
       triggeredBy,
@@ -930,10 +1031,12 @@ export async function executeMidnightStorageCleanup(
       totalSkipped: 0,
       totalFailed: 0,
       reclaimedBytes: 0,
+      estimatedReclaimableBytes: 0,
       dbUploadedFilesUpdated: 0,
       dbStagedFilesUpdated: 0,
       skipSummary: {},
       skippedSamples: [],
+      wouldDeleteSamples: [],
       failureReasons: [],
       ...overrides
     };
@@ -960,18 +1063,21 @@ export async function executeMidnightStorageCleanup(
 
   try {
     const storageProvider = options.storageProvider || getStorageProvider();
+    const providerLabel = storageProvider?.constructor?.name === 'R2StorageService' ? 'Cloudflare R2' : 'Storage';
     if (!storageProvider.isConfigured()) {
       const unconfigured = makeResult({
         status: 'SKIPPED_UNCONFIGURED',
-        error: 'Supabase Storage service-role credentials are not configured.'
+        error: `${providerLabel} credentials are not configured.`
       });
-      logger.warn('Midnight IST storage cleanup skipped: Supabase Storage not configured', {
+      logger.warn(`Midnight IST ${providerLabel} cleanup skipped: credentials not configured`, {
         runId,
         triggerSource,
         executedAtIst
       });
-      await persistCleanupRunLog(pool, unconfigured);
-      lastCleanupSummary = unconfigured;
+      if (!dryRun) {
+        await persistCleanupRunLog(pool, unconfigured);
+        lastCleanupSummary = unconfigured;
+      }
       return unconfigured;
     }
 
@@ -1091,7 +1197,9 @@ export async function executeMidnightStorageCleanup(
     let totalSkipped = 0;
     let totalFailed = 0;
     let reclaimedBytes = 0;
+    let estimatedReclaimableBytes = 0;
     const confirmedRemovedPaths: string[] = [];
+    const wouldDeleteSamples: string[] = [];
 
     const recordSkip = (bucket: string, objectPath: string, reason: string) => {
       totalSkipped += 1;
@@ -1102,6 +1210,17 @@ export async function executeMidnightStorageCleanup(
     };
 
     for (const bucket of targetBuckets) {
+      try {
+        assertBackupBucketIsolation(bucket);
+      } catch (isoErr: any) {
+        recordSkip(bucket, '*', 'PROTECTED_BACKUP_BUCKET_ISOLATED');
+        logger.warn('Blocked document cleanup from touching isolated backup bucket', {
+          runId,
+          bucket,
+          error: isoErr?.message
+        });
+        continue;
+      }
       let scanResult: { bucketExists: boolean; files: DiscoveredStorageObject[] };
       try {
         scanResult = await scanBucketFilesRecursively(storageProvider, bucket, pageSize);
@@ -1154,8 +1273,18 @@ export async function executeMidnightStorageCleanup(
       }
 
       totalEligible += eligibleObjects.length;
+      for (const eligibleObj of eligibleObjects) {
+        estimatedReclaimableBytes += eligibleObj.sizeBytes || 0;
+        if (dryRun && wouldDeleteSamples.length < 50) {
+          wouldDeleteSamples.push(eligibleObj.objectPath);
+        }
+      }
 
-      // 5. Batch delete eligible files from Supabase Storage
+      if (dryRun) {
+        continue;
+      }
+
+      // 5. Batch delete eligible files from Storage (Cloudflare R2 / configured provider)
       if (typeof storageProvider.removeFromBucket !== 'function') {
         throw new Error('Configured StorageProvider does not support bucket-scoped batch removal (removeFromBucket).');
       }
@@ -1214,7 +1343,7 @@ export async function executeMidnightStorageCleanup(
     // 6. Reconcile ONLY confirmed deleted / already-missing file metadata in PostgreSQL
     let dbUploadedFilesUpdated = 0;
     let dbStagedFilesUpdated = 0;
-    if (pool && confirmedRemovedPaths.length > 0) {
+    if (!dryRun && pool && confirmedRemovedPaths.length > 0) {
       const dbSync = await reconcileDeletedFileMetadataInDb(pool, confirmedRemovedPaths);
       dbUploadedFilesUpdated = dbSync.uploadedFilesUpdated;
       dbStagedFilesUpdated = dbSync.stagedFilesUpdated;
@@ -1232,32 +1361,44 @@ export async function executeMidnightStorageCleanup(
       totalSkipped,
       totalFailed,
       reclaimedBytes,
+      estimatedReclaimableBytes,
       dbUploadedFilesUpdated,
       dbStagedFilesUpdated,
       skipSummary,
       skippedSamples,
+      wouldDeleteSamples,
       failureReasons
     });
 
-    await persistCleanupRunLog(pool, finalResult);
-    lastCleanupSummary = finalResult;
+    if (!dryRun) {
+      await persistCleanupRunLog(pool, finalResult);
+      lastCleanupSummary = finalResult;
+    }
 
-    logger.info('Midnight IST Supabase Storage cleanup run finished', {
-      runId: finalResult.runId,
-      triggerSource: finalResult.triggerSource,
-      executedAtIst: finalResult.executedAtIst,
-      status: finalResult.status,
-      bucketsScanned: finalResult.bucketsScanned,
-      totalDiscovered: finalResult.totalDiscovered,
-      totalDeleted: finalResult.totalDeleted,
-      totalAlreadyMissing: finalResult.totalAlreadyMissing,
-      totalSkipped: finalResult.totalSkipped,
-      totalFailed: finalResult.totalFailed,
-      reclaimedBytes: finalResult.reclaimedBytes,
-      durationMs: finalResult.durationMs,
-      skipSummary: finalResult.skipSummary,
-      failureCount: finalResult.failureReasons.length
-    });
+    logger.info(
+      dryRun
+        ? `Midnight IST ${providerLabel} cleanup DRY-RUN finished`
+        : `Midnight IST ${providerLabel} cleanup run finished`,
+      {
+        runId: finalResult.runId,
+        dryRun: finalResult.dryRun,
+        triggerSource: finalResult.triggerSource,
+        executedAtIst: finalResult.executedAtIst,
+        status: finalResult.status,
+        bucketsScanned: finalResult.bucketsScanned,
+        totalDiscovered: finalResult.totalDiscovered,
+        totalEligible: finalResult.totalEligible,
+        totalDeleted: finalResult.totalDeleted,
+        totalAlreadyMissing: finalResult.totalAlreadyMissing,
+        totalSkipped: finalResult.totalSkipped,
+        totalFailed: finalResult.totalFailed,
+        reclaimedBytes: finalResult.reclaimedBytes,
+        estimatedReclaimableBytes: finalResult.estimatedReclaimableBytes,
+        durationMs: finalResult.durationMs,
+        skipSummary: finalResult.skipSummary,
+        failureCount: finalResult.failureReasons.length
+      }
+    );
 
     return finalResult;
   } catch (err: any) {
