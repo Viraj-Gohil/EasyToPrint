@@ -76,13 +76,15 @@ test('isAccountEligibleForAuth rejects ADMIN, disabled, suspended, and deleted a
   assert.equal(isAccountEligibleForAuth({ role: 'SHOP_OWNER', deletedAt: '2026-01-01T00:00:00Z' }, 'shop@example.com'), false);
 });
 
-test('Frontend reset flow uses anti-enumeration neutral notice without claiming confirmed delivery', () => {
+test('Frontend forgot-password flow guards duplicate submissions, checks otpSent === true, and shows exact toasts', () => {
   const authPagesSrc = fs.readFileSync(
     path.resolve(process.cwd(), '../frontend/src/components/auth/AuthPages.tsx'),
     'utf8'
   );
-  assert.doesNotMatch(authPagesSrc, /Enter the 6-digit verification code sent to/);
-  assert.match(authPagesSrc, /If an account is registered for/);
+  assert.match(authPagesSrc, /No account found with this email address\./);
+  assert.match(authPagesSrc, /Verification code sent successfully\./);
+  assert.match(authPagesSrc, /parsed\.data\?\.otpSent === true/);
+  assert.match(authPagesSrc, /forgotSubmittingRef\.current/);
 });
 
 test('End-to-end registration, duplicate check, email OTP, login, forgot-password, and reset flow', async () => {
@@ -90,9 +92,16 @@ test('End-to-end registration, duplicate check, email OTP, login, forgot-passwor
   const origFetch = globalThis.fetch;
   const sentEmails: Array<{ to: string[]; subject: string; otp: string | null }> = [];
 
+  let simulateResendFailure = false;
   process.env.RESEND_API_KEY = 're_test_dummy_key';
   globalThis.fetch = (async (url: any, init?: any) => {
     if (String(url).includes('api.resend.com/emails')) {
+      if (simulateResendFailure) {
+        return new Response(JSON.stringify({ message: 'Simulated Resend outage' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
       const payload = JSON.parse(String(init?.body || '{}'));
       const match = String(payload.html || '').match(/letter-spacing:\s*6px[^>]*>\s*(\d{6})\s*</i);
       sentEmails.push({
@@ -107,6 +116,18 @@ test('End-to-end registration, duplicate check, email OTP, login, forgot-passwor
     }
     return origFetch(url, init);
   }) as typeof fetch;
+
+  const solveChallenge = async (baseUrl: string) => {
+    const chRes = await origFetch(`${baseUrl}/api/auth/forgot-password/challenge`);
+    assert.equal(chRes.status, 200);
+    const chJson = (await chRes.json()) as any;
+    const nums = String(chJson.question || '').match(/(\d+)\s*\+\s*(\d+)/);
+    assert.ok(nums, 'Challenge question should contain addition expression');
+    return {
+      challengeToken: String(chJson.challengeToken),
+      challengeAnswer: String(Number(nums[1]) + Number(nums[2]))
+    };
+  };
 
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -172,14 +193,34 @@ test('End-to-end registration, duplicate check, email OTP, login, forgot-passwor
     });
     assert.equal(loginRes.status, 200);
 
-    // 5. Forgot password & resend-reset-otp for NONEXISTENT email -> 200 anti-enumeration, NO Resend call
+    // 5. Forgot password without CAPTCHA -> 400; invalid email -> 400
     const beforeMissingCount = sentEmails.length;
-    const missingForgotRes = await origFetch(`${baseUrl}/api/auth/forgot-password`, {
+    const noCaptchaRes = await origFetch(`${baseUrl}/api/auth/forgot-password`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: 'does.not.exist@example.com' })
     });
-    assert.equal(missingForgotRes.status, 200);
+    assert.equal(noCaptchaRes.status, 400);
+    assert.equal(sentEmails.length, beforeMissingCount);
+
+    const chInvalid = await solveChallenge(baseUrl);
+    const invalidFmtRes = await origFetch(`${baseUrl}/api/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'not-an-email', ...chInvalid })
+    });
+    assert.equal(invalidFmtRes.status, 400);
+
+    // 5b. Unregistered email with valid CAPTCHA -> 404 "No account found with this email address.", NO Resend call
+    const chUnreg = await solveChallenge(baseUrl);
+    const missingForgotRes = await origFetch(`${baseUrl}/api/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'does.not.exist@example.com', ...chUnreg })
+    });
+    assert.equal(missingForgotRes.status, 404);
+    const missingJson = (await missingForgotRes.json()) as any;
+    assert.equal(missingJson.error, 'No account found with this email address.');
     assert.equal(sentEmails.length, beforeMissingCount, 'Nonexistent email must NOT trigger Resend');
 
     const missingResendRes = await origFetch(`${baseUrl}/api/auth/resend-reset-otp`, {
@@ -190,17 +231,42 @@ test('End-to-end registration, duplicate check, email OTP, login, forgot-passwor
     assert.equal(missingResendRes.status, 200);
     assert.equal(sentEmails.length, beforeMissingCount, 'Unregistered resend must be blocked internally');
 
-    // 6. Forgot password for REGISTERED shop email -> 200 + PASSWORD_RESET OTP sent
+    // 6a. Registered email when Resend fails -> 502 EMAIL_DELIVERY_FAILED
+    simulateResendFailure = true;
+    const chFail = await solveChallenge(baseUrl);
+    const failDeliveryRes = await origFetch(`${baseUrl}/api/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: ` ${testEmail} `, ...chFail })
+    });
+    assert.equal(failDeliveryRes.status, 502);
+    const failDeliveryJson = (await failDeliveryRes.json()) as any;
+    assert.equal(failDeliveryJson.code, 'EMAIL_DELIVERY_FAILED');
+    simulateResendFailure = false;
+
+    // 6b. Forgot password for REGISTERED shop email -> 200 + otpSent: true + PASSWORD_RESET OTP sent
+    const chOk = await solveChallenge(baseUrl);
     const forgotRes = await origFetch(`${baseUrl}/api/auth/forgot-password`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: ` ${testEmail} ` })
+      body: JSON.stringify({ email: ` ${testEmail} `, ...chOk })
     });
     assert.equal(forgotRes.status, 200);
+    const forgotJson = (await forgotRes.json()) as any;
+    assert.equal(forgotJson.otpSent, true);
+    assert.equal(forgotJson.message, 'Verification code sent successfully.');
     assert.equal(sentEmails.length, beforeMissingCount + 1);
     assert.match(sentEmails[sentEmails.length - 1].subject, /Reset Your EasyToPrint Password/i);
     const resetOtp = sentEmails[sentEmails.length - 1].otp;
     assert.ok(resetOtp, 'Forgot password should dispatch 6-digit reset OTP');
+
+    // 6c. 6th forgot-password request hits rate limiter (429)
+    const rateLimitedRes = await origFetch(`${baseUrl}/api/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: ` ${testEmail} `, ...chUnreg })
+    });
+    assert.equal(rateLimitedRes.status, 429);
 
     // 7. Invalid reset OTP is rejected
     const badOtpRes = await origFetch(`${baseUrl}/api/auth/verify-reset-otp`, {

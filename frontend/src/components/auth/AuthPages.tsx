@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useApp } from '../../lib/store';
 import {
   Printer,
@@ -17,7 +17,8 @@ import {
   Eye,
   EyeOff,
   Sparkles,
-  Loader2
+  Loader2,
+  RefreshCw
 } from 'lucide-react';
 import {
   validateEmail,
@@ -38,7 +39,7 @@ interface AuthPagesProps {
 }
 
 export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) => {
-  const { login, registerShop, forgotPassword, resetPassword, navigate, currentUser, plans, logout } = useApp();
+  const { login, registerShop, forgotPassword, resetPassword, navigate, currentUser, plans, logout, showToast } = useApp();
   const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
   const resetTokenParam = urlParams.get('token');
   const effectiveInitialView = resetTokenParam ? 'reset-password' : initialView;
@@ -77,6 +78,37 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
   const [showConfirmResetPassword, setShowConfirmResetPassword] = useState(false);
   const [resetResendCountdown, setResetResendCountdown] = useState(60);
   const [resetCanResend, setResetCanResend] = useState(false);
+  const [forgotChallengeQuestion, setForgotChallengeQuestion] = useState('');
+  const [forgotChallengeToken, setForgotChallengeToken] = useState('');
+  const [forgotChallengeAnswer, setForgotChallengeAnswer] = useState('');
+  const [isLoadingChallenge, setIsLoadingChallenge] = useState(false);
+  const forgotSubmittingRef = useRef(false);
+
+  const loadForgotChallenge = useCallback(async () => {
+    setIsLoadingChallenge(true);
+    try {
+      const res = await fetch(apiUrl('/api/auth/forgot-password/challenge'), {
+        method: 'GET',
+        credentials: 'include'
+      });
+      const parsed = await parseJsonResponse<any>(res);
+      if (parsed.ok && parsed.data?.success && parsed.data?.challengeToken) {
+        setForgotChallengeQuestion(String(parsed.data.question || ''));
+        setForgotChallengeToken(String(parsed.data.challengeToken));
+        setForgotChallengeAnswer('');
+      }
+    } catch {
+      // Keep existing state if transient network issue
+    } finally {
+      setIsLoadingChallenge(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (view === 'forgot') {
+      void loadForgotChallenge();
+    }
+  }, [view, loadForgotChallenge]);
 
   useEffect(() => {
     if (view === 'verify-reset-otp' && resetResendCountdown > 0) {
@@ -448,10 +480,10 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
     }
   };
 
-  // Handle Forgot Password Request (Step 1 - Email Only)
+  // Handle Forgot Password Request (Step 1 - Email Only + Human Verification)
   const handleForgotRequest = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
+    if (isSubmitting || forgotSubmittingRef.current) return;
     setErrorMessage(null);
     setForgotEmailTouched(true);
 
@@ -461,33 +493,52 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
       return;
     }
 
+    if (!forgotChallengeToken || !forgotChallengeAnswer.trim()) {
+      setErrorMessage('Please complete the human verification check.');
+      return;
+    }
+
     const cleanEmail = forgotEmail.trim().toLowerCase();
+    forgotSubmittingRef.current = true;
     setIsSubmitting(true);
     try {
       const res = await fetch(apiUrl('/api/auth/forgot-password'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ email: cleanEmail })
+        body: JSON.stringify({
+          email: cleanEmail,
+          challengeToken: forgotChallengeToken,
+          challengeAnswer: forgotChallengeAnswer.trim()
+        })
       });
       const parsed = await parseJsonResponse<any>(res);
-      setIsSubmitting(false);
-      if (parsed.ok && parsed.data?.success) {
+      if (parsed.ok && parsed.data?.success && parsed.data?.otpSent === true) {
         const displayMasked = parsed.data.maskedEmail || parsed.data.maskedContact || maskEmail(cleanEmail);
         setMaskedEmail(displayMasked);
-        setResetNoticeMessage(
-          parsed.data.message ||
-            `If an account is registered for ${displayMasked}, a 6-digit verification code has been sent.`
-        );
+        setResetNoticeMessage(`Enter the 6-digit verification code sent to ${displayMasked}.`);
         setResetResendCountdown(60);
         setResetCanResend(false);
+        showToast('Verification Code Sent', 'Verification code sent successfully.', 'success', 4000);
         setView('verify-reset-otp');
+      } else if (parsed.status === 404 || parsed.data?.code === 'ACCOUNT_NOT_FOUND') {
+        const notFoundMsg = 'No account found with this email address.';
+        setErrorMessage(notFoundMsg);
+        showToast('Account Not Found', notFoundMsg, 'error', 4000);
+        void loadForgotChallenge();
       } else {
-        setErrorMessage(parsed.error || parsed.data?.error || 'Failed to process password recovery request.');
+        const errMsg = parsed.data?.error || parsed.error || 'Failed to send verification code. Please try again.';
+        setErrorMessage(errMsg);
+        showToast('Verification Failed', errMsg, 'error', 4000);
+        void loadForgotChallenge();
       }
     } catch {
+      const netErr = 'Network error while requesting password reset. Please try again.';
+      setErrorMessage(netErr);
+      showToast('Network Error', netErr, 'error', 4000);
+    } finally {
+      forgotSubmittingRef.current = false;
       setIsSubmitting(false);
-      setErrorMessage('Network error while requesting password reset.');
     }
   };
 
@@ -532,15 +583,15 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
       });
       const parsed = await parseJsonResponse<any>(res);
       setIsSubmitting(false);
-      if (parsed.ok && parsed.data?.success) {
-        setResetNoticeMessage(
-          parsed.data.message ||
-            `If an account is registered for ${maskedEmail || maskEmail(forgotEmail.trim().toLowerCase())}, a new verification code has been sent.`
-        );
+      if (parsed.ok && parsed.data?.success && parsed.data?.otpSent === true) {
+        setResetNoticeMessage(`Enter the 6-digit verification code sent to ${maskedEmail || maskEmail(forgotEmail.trim().toLowerCase())}.`);
         setResetResendCountdown(60);
         setResetCanResend(false);
+        showToast('Verification Code Sent', 'Verification code sent successfully.', 'success', 4000);
       } else {
-        setErrorMessage(parsed.error || parsed.data?.error || 'Failed to resend email verification code.');
+        const errMsg = parsed.data?.error || parsed.error || 'Failed to resend email verification code.';
+        setErrorMessage(errMsg);
+        showToast('Resend Failed', errMsg, 'error', 4000);
       }
     } catch {
       setIsSubmitting(false);
@@ -1250,15 +1301,51 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ initialView = 'login' }) =
                 )}
               </div>
 
+              <div className="space-y-1.5 text-left">
+                <div className="flex items-center justify-between">
+                  <label htmlFor="forgot-captcha-answer" className="block text-xs font-bold text-[#111111] dark:text-slate-200">
+                    Human Verification <span className="text-red-500">*</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void loadForgotChallenge()}
+                    disabled={isLoadingChallenge || isSubmitting}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#00851B] dark:text-emerald-400 hover:underline disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isLoadingChallenge ? 'animate-spin' : ''}`} />
+                    <span>New check</span>
+                  </button>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <div className="px-3.5 h-11 rounded-xl bg-[#F7F8F7] dark:bg-slate-800 border border-[#E1E7E1] dark:border-slate-700 flex items-center text-sm font-semibold text-[#111111] dark:text-slate-100 whitespace-nowrap select-none">
+                    {isLoadingChallenge ? 'Loading…' : forgotChallengeQuestion || 'Verification check'}
+                  </div>
+                  <input
+                    id="forgot-captcha-answer"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    placeholder="Answer"
+                    value={forgotChallengeAnswer}
+                    onChange={(e) => {
+                      setForgotChallengeAnswer(e.target.value.replace(/[^\d-]/g, ''));
+                      if (errorMessage) setErrorMessage(null);
+                    }}
+                    disabled={isSubmitting || isLoadingChallenge}
+                    className="w-full h-11 px-3.5 bg-[#F7F8F7] dark:bg-slate-800 border border-[#E1E7E1] dark:border-slate-700 rounded-xl text-base sm:text-sm text-[#111111] dark:text-slate-100 placeholder:text-[#4B554D] dark:placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:border-[#00851B] focus:ring-[#00851B]/20 focus:bg-white dark:focus:bg-slate-900 transition-all"
+                  />
+                </div>
+              </div>
+
               <button
                 type="submit"
-                disabled={isSubmitting || !forgotEmail.trim()}
+                disabled={isSubmitting || !forgotEmail.trim() || !forgotChallengeAnswer.trim() || !forgotChallengeToken}
                 className="w-full mt-2 inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-[#00B32D] hover:bg-[#008F25] disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-bold shadow-md shadow-emerald-500/20 active:scale-[0.98] transition-all cursor-pointer whitespace-nowrap"
               >
                 {isSubmitting ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Sending Email OTP...</span>
+                    <span>Checking Account & Sending OTP...</span>
                   </>
                 ) : (
                   <>

@@ -3338,8 +3338,129 @@ function maskEmailAddress(email: string): string {
 
 const STRICT_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+const usedForgotChallengeNonces = new Map<string, number>();
+
+function pruneExpiredChallengeNonces(now: number): void {
+  if (usedForgotChallengeNonces.size < 500) return;
+  for (const [nonce, exp] of usedForgotChallengeNonces.entries()) {
+    if (exp <= now) usedForgotChallengeNonces.delete(nonce);
+  }
+}
+
+function createForgotPasswordChallenge(): { challengeToken: string; question: string; expiresAt: number } {
+  const a = crypto.randomInt(2, 15);
+  const b = crypto.randomInt(2, 15);
+  const answer = String(a + b);
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const expiresAt = Date.now() + 5 * 60 * 1000;
+  const secret = resolvePersistentSigningSecrets().sessionSecret;
+  const answerHash = crypto.createHmac('sha256', secret).update(`${nonce}:${answer}`).digest('hex');
+  const payload = Buffer.from(JSON.stringify({ nonce, answerHash, exp: expiresAt })).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+  return {
+    challengeToken: `${payload}.${sig}`,
+    question: `What is ${a} + ${b}?`,
+    expiresAt
+  };
+}
+
+async function verifyForgotPasswordCaptcha(body: any, remoteIp?: string): Promise<{ ok: boolean; code?: string; error?: string }> {
+  const turnstileSecret = (process.env.TURNSTILE_SECRET_KEY || '').trim();
+  const turnstileToken = String(body?.turnstileToken || '').trim();
+
+  if (turnstileSecret && turnstileToken) {
+    try {
+      const form = new URLSearchParams();
+      form.set('secret', turnstileSecret);
+      form.set('response', turnstileToken);
+      if (remoteIp) form.set('remoteip', remoteIp);
+      const cfRes = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+        method: 'POST',
+        body: form,
+        signal: AbortSignal.timeout(5000)
+      });
+      const cfData = (await cfRes.json().catch(() => ({}))) as any;
+      if (cfData?.success) return { ok: true };
+      return { ok: false, code: 'CAPTCHA_FAILED', error: 'Human verification failed. Please try again.' };
+    } catch {
+      return { ok: false, code: 'CAPTCHA_FAILED', error: 'Unable to verify CAPTCHA right now. Please try again.' };
+    }
+  }
+
+  const challengeToken = String(body?.challengeToken || '').trim();
+  const challengeAnswer = String(body?.challengeAnswer ?? '').trim();
+  if (!challengeToken || !challengeAnswer) {
+    return {
+      ok: false,
+      code: 'CAPTCHA_REQUIRED',
+      error: 'Please complete the human verification check before continuing.'
+    };
+  }
+
+  const parts = challengeToken.split('.');
+  if (parts.length !== 2) {
+    return { ok: false, code: 'CAPTCHA_FAILED', error: 'Invalid verification challenge. Please try again.' };
+  }
+
+  const [payloadB64, sigHex] = parts;
+  const secret = resolvePersistentSigningSecrets().sessionSecret;
+  const expectedSig = crypto.createHmac('sha256', secret).update(payloadB64).digest('hex');
+  const sigBuf = Buffer.from(sigHex, 'hex');
+  const expBuf = Buffer.from(expectedSig, 'hex');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return { ok: false, code: 'CAPTCHA_FAILED', error: 'Invalid verification challenge. Please try again.' };
+  }
+
+  let parsed: { nonce: string; answerHash: string; exp: number };
+  try {
+    parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+  } catch {
+    return { ok: false, code: 'CAPTCHA_FAILED', error: 'Invalid verification challenge. Please try again.' };
+  }
+
+  const now = Date.now();
+  pruneExpiredChallengeNonces(now);
+
+  if (!parsed?.nonce || !parsed?.answerHash || !parsed?.exp || now > parsed.exp) {
+    return { ok: false, code: 'CAPTCHA_EXPIRED', error: 'Verification challenge expired. Please try again.' };
+  }
+  if (usedForgotChallengeNonces.has(parsed.nonce)) {
+    return { ok: false, code: 'CAPTCHA_REPLAYED', error: 'Verification challenge already used. Please try the new check.' };
+  }
+
+  const candidateHash = crypto.createHmac('sha256', secret).update(`${parsed.nonce}:${challengeAnswer}`).digest('hex');
+  const candBuf = Buffer.from(candidateHash, 'hex');
+  const ansBuf = Buffer.from(parsed.answerHash, 'hex');
+  if (candBuf.length !== ansBuf.length || !crypto.timingSafeEqual(candBuf, ansBuf)) {
+    return { ok: false, code: 'CAPTCHA_FAILED', error: 'Incorrect human verification answer. Please try again.' };
+  }
+
+  usedForgotChallengeNonces.set(parsed.nonce, parsed.exp);
+  return { ok: true };
+}
+
+// GET /api/auth/forgot-password/challenge: Issues a single-use signed human verification challenge
+app.get('/api/auth/forgot-password/challenge', createRateLimiter(20, 60_000, { bucketKey: 'auth-forgot-challenge' }), (_req: Request, res: Response) => {
+  const challenge = createForgotPasswordChallenge();
+  return res.json({
+    success: true,
+    question: challenge.question,
+    challengeToken: challenge.challengeToken,
+    expiresAt: challenge.expiresAt
+  });
+});
+
 // POST /api/auth/forgot-password: Requests secure password reset OTP exclusively via registered email address
 app.post('/api/auth/forgot-password', createRateLimiter(5, 15 * 60_000, { bucketKey: 'auth-forgot-password', persistent: true, identifierExtractor: (req) => req.body?.email }), async (req: Request, res: Response) => {
+  const captchaCheck = await verifyForgotPasswordCaptcha(req.body, req.ip);
+  if (!captchaCheck.ok) {
+    return res.status(400).json({
+      success: false,
+      code: captchaCheck.code || 'CAPTCHA_FAILED',
+      error: captchaCheck.error || 'Please complete the human verification check.'
+    });
+  }
+
   const rawEmailInput = req.body?.email ?? req.body?.identifier;
   if (!rawEmailInput || typeof rawEmailInput !== 'string') {
     return res.status(400).json({ success: false, error: 'Registered email address is required.' });
@@ -3370,76 +3491,90 @@ app.post('/api/auth/forgot-password', createRateLimiter(5, 15 * 60_000, { bucket
       role: normalizedRole || null
     });
 
-    // Never allow public forgot-password resets for ADMIN accounts
-    if (isEligible) {
-      const rawOtp = crypto.randomInt(100000, 999999).toString();
-      const otpHash = crypto.createHash('sha256').update(rawOtp).digest('hex');
-      const otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
-      const targetEmail = userRecord.email.toLowerCase();
-
-      if (isDb && isNeonDatabaseConfigured()) {
-        const pool = requirePostgresPool();
-        await pool.query(
-          `UPDATE public.printflow_users 
-           SET reset_otp_hash = $1, reset_otp_expires_at = $2, reset_otp_attempts = 0, reset_otp_resend_count = 0, reset_otp_last_resent_at = NOW(), updated_at = NOW() 
-           WHERE LOWER(email) = $3 AND role != 'ADMIN'`,
-          [otpHash, otpExpiresAt, targetEmail]
-        );
-      }
-
-      if (IN_MEMORY_AUTH_USERS.has(targetEmail)) {
-        const mem = IN_MEMORY_AUTH_USERS.get(targetEmail)!;
-        if (String(mem.role || '').trim().toUpperCase() !== 'ADMIN') {
-          IN_MEMORY_AUTH_USERS.set(targetEmail, {
-            ...mem,
-            resetOtpHash: otpHash,
-            resetOtpExpiresAt: otpExpiresAt.getTime(),
-            resetOtpAttempts: 0,
-            resetOtpResendCount: 0,
-            resetOtpLastResentAt: Date.now()
-          });
-        }
-      }
-
-      logger.info('[Auth] Dispatching password reset OTP email', {
-        userId: userRecord.id || null,
-        email: maskEmailAddress(targetEmail),
-        purpose: 'PASSWORD_RESET',
-        expiresAt: otpExpiresAt.toISOString()
+    if (!isEligible) {
+      return res.status(404).json({
+        success: false,
+        code: 'ACCOUNT_NOT_FOUND',
+        error: 'No account found with this email address.'
       });
+    }
 
-      const otpDelivery = await sendOtpEmail(targetEmail, rawOtp, 'PASSWORD_RESET');
-      if (!otpDelivery.delivered) {
-        logger.error('[Auth] Password reset OTP email delivery failed', {
-          userId: userRecord.id || null,
-          email: maskEmailAddress(targetEmail),
-          provider: otpDelivery.provider,
-          status: otpDelivery.status ?? null,
-          error: otpDelivery.error
-        });
-      } else {
-        logger.info('[Auth] Password reset email OTP sent', {
-          userId: userRecord.id || null,
-          email: maskEmailAddress(targetEmail),
-          provider: otpDelivery.provider,
-          status: otpDelivery.status ?? null,
-          messageId: otpDelivery.messageId ?? null,
-          expiresAt: otpExpiresAt.toISOString()
+    const rawOtp = crypto.randomInt(100000, 999999).toString();
+    const otpHash = crypto.createHash('sha256').update(rawOtp).digest('hex');
+    const otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
+    const targetEmail = userRecord.email.toLowerCase();
+
+    if (isDb && isNeonDatabaseConfigured()) {
+      const pool = requirePostgresPool();
+      await pool.query(
+        `UPDATE public.printflow_users 
+         SET reset_otp_hash = $1, reset_otp_expires_at = $2, reset_otp_attempts = 0, reset_otp_resend_count = 0, reset_otp_last_resent_at = NOW(), updated_at = NOW() 
+         WHERE LOWER(TRIM(email)) = $3 AND role != 'ADMIN'`,
+        [otpHash, otpExpiresAt, targetEmail]
+      );
+    }
+
+    if (IN_MEMORY_AUTH_USERS.has(targetEmail)) {
+      const mem = IN_MEMORY_AUTH_USERS.get(targetEmail)!;
+      if (String(mem.role || '').trim().toUpperCase() !== 'ADMIN') {
+        IN_MEMORY_AUTH_USERS.set(targetEmail, {
+          ...mem,
+          resetOtpHash: otpHash,
+          resetOtpExpiresAt: otpExpiresAt.getTime(),
+          resetOtpAttempts: 0,
+          resetOtpResendCount: 0,
+          resetOtpLastResentAt: Date.now()
         });
       }
     }
+
+    logger.info('[Auth] Dispatching password reset OTP email', {
+      userId: userRecord.id || null,
+      email: maskEmailAddress(targetEmail),
+      purpose: 'PASSWORD_RESET',
+      expiresAt: otpExpiresAt.toISOString()
+    });
+
+    const otpDelivery = await sendOtpEmail(targetEmail, rawOtp, 'PASSWORD_RESET');
+    if (!otpDelivery.delivered) {
+      logger.error('[Auth] Password reset OTP email delivery failed', {
+        userId: userRecord.id || null,
+        email: maskEmailAddress(targetEmail),
+        provider: otpDelivery.provider,
+        status: otpDelivery.status ?? null,
+        error: otpDelivery.error
+      });
+      return res.status(502).json({
+        success: false,
+        code: 'EMAIL_DELIVERY_FAILED',
+        error: 'Unable to send verification code right now. Please try again.'
+      });
+    }
+
+    logger.info('[Auth] Password reset email OTP sent', {
+      userId: userRecord.id || null,
+      email: maskEmailAddress(targetEmail),
+      provider: otpDelivery.provider,
+      status: otpDelivery.status ?? null,
+      messageId: otpDelivery.messageId ?? null,
+      expiresAt: otpExpiresAt.toISOString()
+    });
+
+    const masked = maskEmailAddress(cleanEmail);
+    return res.json({
+      success: true,
+      otpSent: true,
+      message: 'Verification code sent successfully.',
+      maskedEmail: masked,
+      maskedContact: masked
+    });
   } catch (err) {
     logger.error('[Auth] Error processing forgot password request:', { error: deepRedact(err) });
+    return res.status(500).json({
+      success: false,
+      error: 'Unable to process password reset request right now. Please try again.'
+    });
   }
-
-  const masked = maskEmailAddress(cleanEmail);
-  // Always return generic anti-enumeration response and never leak OTP in HTTP payload
-  return res.json({
-    success: true,
-    message: 'If an account is registered with this email address, a 6-digit verification code has been sent.',
-    maskedEmail: masked,
-    maskedContact: masked
-  });
 });
 
 // POST /api/auth/verify-reset-otp: Verifies 6-digit email reset OTP and issues temporary single-use reset authorization token
@@ -3674,20 +3809,26 @@ app.post('/api/auth/resend-reset-otp', createRateLimiter(5, 15 * 60_000, { bucke
         status: otpDelivery.status ?? null,
         error: otpDelivery.error
       });
-    } else {
-      logger.info('[Auth] Resend password reset OTP email sent', {
-        userId: userRecord.id || null,
-        email: maskEmailAddress(targetEmail),
-        provider: otpDelivery.provider,
-        status: otpDelivery.status ?? null,
-        messageId: otpDelivery.messageId ?? null,
-        expiresAt: otpExpiresAt.toISOString()
+      return res.status(502).json({
+        success: false,
+        code: 'EMAIL_DELIVERY_FAILED',
+        error: 'Unable to resend verification code right now. Please try again.'
       });
     }
 
+    logger.info('[Auth] Resend password reset OTP email sent', {
+      userId: userRecord.id || null,
+      email: maskEmailAddress(targetEmail),
+      provider: otpDelivery.provider,
+      status: otpDelivery.status ?? null,
+      messageId: otpDelivery.messageId ?? null,
+      expiresAt: otpExpiresAt.toISOString()
+    });
+
     return res.json({
       success: true,
-      message: 'If an account is registered with this email address, a new verification code has been sent.'
+      otpSent: true,
+      message: 'Verification code sent successfully.'
     });
   } catch (err) {
     logger.error('Resend reset OTP failed:', { error: deepRedact(err) });
