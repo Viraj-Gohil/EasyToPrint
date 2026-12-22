@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { resolveDefaultSubscriptionPlan } from '../src/database/paymentStorage';
-import app, { normalizeAuthEmail } from '../src/app';
+import app, { isAccountEligibleForAuth, normalizeAuthEmail } from '../src/app';
 
 test('resolveDefaultSubscriptionPlan resolves Starter trial plan and rejects empty plans table', async () => {
   // 1. Falls back from legacy "plan_starter" to existing Starter plan
@@ -63,6 +63,26 @@ test('Migration 017 and paymentStorage startup SQL are transactional, idempotent
   );
   assert.doesNotMatch(paymentStorageSrc, /WHERE\s+id\s+LIKE\s+'b001%'/i);
   assert.doesNotMatch(paymentStorageSrc, /WHEN\s+id\s*=\s*'plan_starter'/i);
+});
+
+test('isAccountEligibleForAuth rejects ADMIN, disabled, suspended, and deleted accounts', () => {
+  assert.equal(isAccountEligibleForAuth({ role: 'SHOP_OWNER', shopStatus: 'ACTIVE' }, 'shop@example.com'), true);
+  assert.equal(isAccountEligibleForAuth(null, 'missing@example.com'), false);
+  assert.equal(isAccountEligibleForAuth({ role: 'ADMIN' }, 'admin@example.com'), false);
+  assert.equal(isAccountEligibleForAuth({ role: 'SHOP_OWNER', isActive: false }, 'shop@example.com'), false);
+  assert.equal(isAccountEligibleForAuth({ role: 'SHOP_OWNER', isActiveRaw: 'false' }, 'shop@example.com'), false);
+  assert.equal(isAccountEligibleForAuth({ role: 'SHOP_OWNER', accountStatus: 'DISABLED' }, 'shop@example.com'), false);
+  assert.equal(isAccountEligibleForAuth({ role: 'SHOP_OWNER', shopStatus: 'SUSPENDED' }, 'shop@example.com'), false);
+  assert.equal(isAccountEligibleForAuth({ role: 'SHOP_OWNER', deletedAt: '2026-01-01T00:00:00Z' }, 'shop@example.com'), false);
+});
+
+test('Frontend reset flow uses anti-enumeration neutral notice without claiming confirmed delivery', () => {
+  const authPagesSrc = fs.readFileSync(
+    path.resolve(process.cwd(), '../frontend/src/components/auth/AuthPages.tsx'),
+    'utf8'
+  );
+  assert.doesNotMatch(authPagesSrc, /Enter the 6-digit verification code sent to/);
+  assert.match(authPagesSrc, /If an account is registered for/);
 });
 
 test('End-to-end registration, duplicate check, email OTP, login, forgot-password, and reset flow', async () => {
@@ -152,7 +172,7 @@ test('End-to-end registration, duplicate check, email OTP, login, forgot-passwor
     });
     assert.equal(loginRes.status, 200);
 
-    // 5. Forgot password for NONEXISTENT email -> 200 anti-enumeration, NO Resend call
+    // 5. Forgot password & resend-reset-otp for NONEXISTENT email -> 200 anti-enumeration, NO Resend call
     const beforeMissingCount = sentEmails.length;
     const missingForgotRes = await origFetch(`${baseUrl}/api/auth/forgot-password`, {
       method: 'POST',
@@ -161,6 +181,14 @@ test('End-to-end registration, duplicate check, email OTP, login, forgot-passwor
     });
     assert.equal(missingForgotRes.status, 200);
     assert.equal(sentEmails.length, beforeMissingCount, 'Nonexistent email must NOT trigger Resend');
+
+    const missingResendRes = await origFetch(`${baseUrl}/api/auth/resend-reset-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'does.not.exist@example.com' })
+    });
+    assert.equal(missingResendRes.status, 200);
+    assert.equal(sentEmails.length, beforeMissingCount, 'Unregistered resend must be blocked internally');
 
     // 6. Forgot password for REGISTERED shop email -> 200 + PASSWORD_RESET OTP sent
     const forgotRes = await origFetch(`${baseUrl}/api/auth/forgot-password`, {
@@ -174,7 +202,15 @@ test('End-to-end registration, duplicate check, email OTP, login, forgot-passwor
     const resetOtp = sentEmails[sentEmails.length - 1].otp;
     assert.ok(resetOtp, 'Forgot password should dispatch 6-digit reset OTP');
 
-    // 7. Verify reset OTP & complete password reset
+    // 7. Invalid reset OTP is rejected
+    const badOtpRes = await origFetch(`${baseUrl}/api/auth/verify-reset-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cleanEmail, otp: '000000' })
+    });
+    assert.equal(badOtpRes.status, 400);
+
+    // 8. Verify valid reset OTP & complete password reset
     const verifyResetRes = await origFetch(`${baseUrl}/api/auth/verify-reset-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

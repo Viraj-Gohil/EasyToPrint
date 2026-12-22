@@ -207,7 +207,7 @@ import {
   purgeJobDocumentsImmediately,
   isJobDocumentExpired
 } from './storage/privacyCleanupService';
-import { sendOtpEmail, resolveOtpFromAddress } from './services/otpEmailService';
+import { sendOtpEmail } from './services/otpEmailService';
 import {
   getAdminStorageOverview,
   listAdminStorageFiles,
@@ -1473,6 +1473,9 @@ interface LocalAuthUser {
   resetOtpAttempts?: number;
   resetOtpResendCount?: number;
   isEmailVerified?: boolean;
+  isActive?: boolean;
+  status?: string;
+  deletedAt?: string | null;
   emailOtpHash?: string | null;
   emailOtpExpiresAt?: number | null;
   emailOtpAttempts?: number;
@@ -1519,28 +1522,38 @@ async function findCanonicalRegisteredUserByEmail(rawEmail: unknown): Promise<Ca
   if (isNeonDatabaseConfigured()) {
     const pool = requirePostgresPool();
     const resUser = await pool.query(
-      `SELECT id, email, password_hash AS password, full_name AS "fullName",
-              phone, role, shop_id AS "shopId",
-              COALESCE(is_email_verified, FALSE) AS "isEmailVerified",
-              email_otp_hash AS "emailOtpHash",
-              EXTRACT(EPOCH FROM email_otp_expires_at) * 1000 AS "emailOtpExpiresAtMs",
-              COALESCE(email_otp_attempts, 0) AS "emailOtpAttempts",
-              EXTRACT(EPOCH FROM email_otp_last_resent_at) * 1000 AS "emailOtpLastResentAtMs",
-              COALESCE(email_otp_resend_count, 0) AS "emailOtpResendCount",
-              reset_otp_hash AS "resetOtpHash",
-              EXTRACT(EPOCH FROM reset_otp_expires_at) * 1000 AS "resetOtpExpiresAtMs",
-              COALESCE(reset_otp_attempts, 0) AS "resetOtpAttempts",
-              EXTRACT(EPOCH FROM reset_otp_last_resent_at) * 1000 AS "resetOtpLastResentAtMs",
-              COALESCE(reset_otp_resend_count, 0) AS "resetOtpResendCount",
-              COALESCE(failed_attempts, 0) AS "failedAttempts",
-              EXTRACT(EPOCH FROM lockout_until) * 1000 AS "lockoutUntilMs"
-       FROM public.printflow_users
-       WHERE LOWER(TRIM(email)) = $1
+      `SELECT u.id, u.email, u.password_hash AS password, u.full_name AS "fullName",
+              u.phone, u.role, u.shop_id AS "shopId",
+              COALESCE(u.is_email_verified, FALSE) AS "isEmailVerified",
+              to_jsonb(u)->>'is_active' AS "isActiveRaw",
+              to_jsonb(u)->>'status' AS "accountStatus",
+              to_jsonb(u)->>'deleted_at' AS "deletedAt",
+              s.status AS "shopStatus",
+              u.email_otp_hash AS "emailOtpHash",
+              EXTRACT(EPOCH FROM u.email_otp_expires_at) * 1000 AS "emailOtpExpiresAtMs",
+              COALESCE(u.email_otp_attempts, 0) AS "emailOtpAttempts",
+              EXTRACT(EPOCH FROM u.email_otp_last_resent_at) * 1000 AS "emailOtpLastResentAtMs",
+              COALESCE(u.email_otp_resend_count, 0) AS "emailOtpResendCount",
+              u.reset_otp_hash AS "resetOtpHash",
+              EXTRACT(EPOCH FROM u.reset_otp_expires_at) * 1000 AS "resetOtpExpiresAtMs",
+              COALESCE(u.reset_otp_attempts, 0) AS "resetOtpAttempts",
+              EXTRACT(EPOCH FROM u.reset_otp_last_resent_at) * 1000 AS "resetOtpLastResentAtMs",
+              COALESCE(u.reset_otp_resend_count, 0) AS "resetOtpResendCount",
+              COALESCE(u.failed_attempts, 0) AS "failedAttempts",
+              EXTRACT(EPOCH FROM u.lockout_until) * 1000 AS "lockoutUntilMs"
+       FROM public.printflow_users u
+       LEFT JOIN public.printflow_shop_mappings m ON m.client_shop_id = u.shop_id
+       LEFT JOIN public.shops s ON s.id::text = m.neon_shop_id::text OR s.id::text = u.shop_id
+       WHERE LOWER(TRIM(u.email)) = $1
        LIMIT 1`,
       [cleanEmail]
     );
     if (resUser.rowCount === 1) {
       return { user: resUser.rows[0], source: 'postgres' };
+    }
+    // Never fall back to in-memory store in production when PostgreSQL is configured
+    if (IS_PRODUCTION) {
+      return { user: null, source: 'none' };
     }
   }
 
@@ -1551,6 +1564,9 @@ async function findCanonicalRegisteredUserByEmail(rawEmail: unknown): Promise<Ca
         ...memUser,
         password: memUser.passwordHash,
         isEmailVerified: Boolean(memUser.isEmailVerified),
+        isActiveRaw: memUser.isActive === false ? 'false' : 'true',
+        accountStatus: memUser.status || 'ACTIVE',
+        deletedAt: memUser.deletedAt || null,
         emailOtpExpiresAtMs: memUser.emailOtpExpiresAt || 0,
         emailOtpAttempts: memUser.emailOtpAttempts || 0,
         emailOtpLastResentAtMs: memUser.emailOtpLastResentAt || 0,
@@ -1567,6 +1583,27 @@ async function findCanonicalRegisteredUserByEmail(rawEmail: unknown): Promise<Ca
   }
 
   return { user: null, source: 'none' };
+}
+
+export function isAccountEligibleForAuth(userRecord: any, cleanEmail: string): boolean {
+  if (!userRecord) return false;
+  const normalizedRole = String(userRecord.role || '').trim().toUpperCase();
+  if (normalizedRole === 'ADMIN' || cleanEmail === ADMIN_EMAIL) return false;
+  if (userRecord.isActive === false || String(userRecord.isActiveRaw || '').trim().toLowerCase() === 'false') {
+    return false;
+  }
+  const accountStatus = String(userRecord.accountStatus || 'ACTIVE').trim().toUpperCase();
+  if (['SUSPENDED', 'DISABLED', 'INACTIVE', 'DELETED'].includes(accountStatus)) {
+    return false;
+  }
+  const shopStatus = String(userRecord.shopStatus || 'ACTIVE').trim().toUpperCase();
+  if (['SUSPENDED', 'DISABLED', 'INACTIVE', 'DELETED'].includes(shopStatus)) {
+    return false;
+  }
+  if (userRecord.deletedAt) {
+    return false;
+  }
+  return true;
 }
 
 // POST /api/auth/check-availability: Checks if email or mobile number already exists
@@ -2111,11 +2148,11 @@ app.post('/api/auth/login', createRateLimiter(10, 60_000, { bucketKey: 'auth-log
     });
   }
 
-  if (!user || user.role === 'ADMIN') {
+  if (!isAccountEligibleForAuth(user, cleanEmail)) {
     // Perform dummy timing-safe verification to prevent timing side-channel account enumeration
-    // and ensure ADMIN accounts cannot sign in through the public user login endpoint
+    // and ensure ADMIN or disabled accounts cannot sign in through the public user login endpoint
     verifyPassword(String(password), '$pbkdf2-sha512$120000$000000000000000000000000$00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000');
-    logger.warn('Public login rejected', { email: cleanEmail });
+    logger.warn('Public login rejected', { email: maskEmailAddress(cleanEmail) });
     return res.status(401).json({ success: false, error: 'Invalid email/mobile or password. Please try again.' });
   }
 
@@ -3291,93 +3328,6 @@ app.post('/api/auth/refresh', createRateLimiter(20, 60_000, { bucketKey: 'auth-r
   });
 });
 
-async function sendOtpEmailViaResend(toEmail: string, otpCode: string): Promise<boolean> {
-  const res = await sendOtpEmail(toEmail, otpCode, 'VERIFY_EMAIL');
-  return res.delivered;
-}
-
-async function sendPasswordResetEmailViaResend(toEmail: string, resetLink: string): Promise<boolean> {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey) {
-    logger.info('[Email] RESEND_API_KEY not configured. Password reset email simulated locally.', { toEmail });
-    return false;
-  }
-
-  const fromEmail = resolveOtpFromAddress();
-
-  const canonicalSiteUrl = getCanonicalSiteUrl();
-
-  try {
-    const htmlContent = `
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <meta charset="utf-8">
-          <title>Reset Your EasyToPrint Password</title>
-        </head>
-        <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #F7F8F7; color: #111111; padding: 32px 16px; margin: 0;">
-          <div style="max-width: 500px; margin: 0 auto; background: #ffffff; border: 1px solid #E1E7E1; border-radius: 16px; padding: 32px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
-            <div style="text-align: center; margin-bottom: 24px;">
-              <div style="display: inline-block; width: 48px; height: 48px; background: #00B32D; color: #ffffff; border-radius: 12px; line-height: 48px; font-weight: bold; font-size: 20px; text-align: center;">🖨️</div>
-              <h2 style="margin: 16px 0 4px 0; font-size: 20px; color: #111111; font-weight: bold;">EasyToPrint Shop Console</h2>
-              <p style="margin: 0; font-size: 12px; color: #008F25; text-transform: uppercase; letter-spacing: 0.05em; font-weight: bold;">Password Recovery</p>
-            </div>
-            
-            <p style="font-size: 14px; line-height: 1.6; color: #334155; margin-bottom: 20px;">
-              Hello,
-            </p>
-            <p style="font-size: 14px; line-height: 1.6; color: #334155; margin-bottom: 24px;">
-              We received a request to reset the password for your EasyToPrint merchant account associated with <strong>${escapeHtml(toEmail)}</strong>. If you made this request, please click the secure button below:
-            </p>
-
-            <div style="text-align: center; margin-bottom: 28px;">
-              <a href="${escapeHtml(resetLink)}" style="display: inline-block; background-color: #00B32D; color: #ffffff; font-size: 14px; font-weight: bold; text-decoration: none; padding: 12px 28px; border-radius: 10px;">
-                Reset Password
-              </a>
-            </div>
-
-            <p style="font-size: 12px; line-height: 1.5; color: #646B65; margin-bottom: 16px;">
-              This password reset link will expire in <strong>15 minutes</strong> for security. If you did not request a password reset, please ignore this email or contact support if you have concerns.
-            </p>
-
-            <hr style="border: none; border-top: 1px solid #E1E7E1; margin: 24px 0;">
-
-            <p style="font-size: 11px; color: #646B65; text-align: center; margin: 0;">
-              © 2026 EasyToPrint · <a href="${escapeHtml(canonicalSiteUrl)}" style="color: #008F25; text-decoration: none;">${escapeHtml(canonicalSiteUrl.replace(/^https?:\/\//, ''))}</a> · 256-bit TLS Encrypted
-            </p>
-          </div>
-        </body>
-      </html>
-    `;
-
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        from: fromEmail,
-        to: [toEmail],
-        subject: 'Reset Your EasyToPrint Password',
-        html: htmlContent
-      })
-    });
-
-    const data = (await res.json()) as any;
-    if (!res.ok) {
-      logger.warn('[Resend Email] Resend API returned non-OK status (likely free tier recipient restriction or domain verification required). Falling back to local simulation:', { status: res.status, error: data });
-      return false;
-    }
-
-    logger.info('[Resend Email] Password reset email sent successfully via Resend API', { toEmail, emailId: data?.id });
-    return true;
-  } catch (err) {
-    logger.warn('[Resend Email] Exception while sending email via Resend API, falling back to local simulation:', { error: deepRedact(err) });
-    return false;
-  }
-}
-
 // Helper for email masking (email-only password recovery)
 function maskEmailAddress(email: string): string {
   if (!email || !email.includes('@')) return '';
@@ -3409,7 +3359,7 @@ app.post('/api/auth/forgot-password', createRateLimiter(5, 15 * 60_000, { bucket
     const isDb = lookup.source === 'postgres';
 
     const normalizedRole = String(userRecord?.role || '').trim().toUpperCase();
-    const isEligible = Boolean(userRecord && normalizedRole !== 'ADMIN' && cleanEmail !== ADMIN_EMAIL);
+    const isEligible = isAccountEligibleForAuth(userRecord, cleanEmail);
 
     logger.info('[Auth] Forgot password user lookup completed', {
       email: maskEmailAddress(cleanEmail),
@@ -3518,7 +3468,7 @@ app.post('/api/auth/verify-reset-otp', createRateLimiter(8, 15 * 60_000, { bucke
     const userRecord = lookup.user;
     const isDb = lookup.source === 'postgres';
 
-    if (!userRecord || String(userRecord.role || '').trim().toUpperCase() === 'ADMIN' || cleanEmail === ADMIN_EMAIL) {
+    if (!isAccountEligibleForAuth(userRecord, cleanEmail)) {
       return res.status(400).json({ success: false, error: 'Invalid or expired verification code.' });
     }
 
@@ -3632,7 +3582,7 @@ app.post('/api/auth/resend-reset-otp', createRateLimiter(5, 15 * 60_000, { bucke
     const isDb = lookup.source === 'postgres';
 
     const normalizedRole = String(userRecord?.role || '').trim().toUpperCase();
-    const isEligible = Boolean(userRecord && normalizedRole !== 'ADMIN' && cleanEmail !== ADMIN_EMAIL);
+    const isEligible = isAccountEligibleForAuth(userRecord, cleanEmail);
 
     logger.info('[Auth] Resend reset OTP user lookup completed', {
       email: maskEmailAddress(cleanEmail),
@@ -3780,13 +3730,20 @@ app.post('/api/auth/reset-password', createRateLimiter(5, 15 * 60_000, { bucketK
     if (isNeonDatabaseConfigured()) {
       const pool = requirePostgresPool();
       const userRes = await pool.query(
-        `SELECT id, email, role FROM public.printflow_users 
-         WHERE reset_auth_token_hash = $1 AND reset_auth_token_expires_at > NOW() AND role != 'ADMIN'
+        `SELECT u.id, u.email, u.role,
+                to_jsonb(u)->>'is_active' AS "isActiveRaw",
+                to_jsonb(u)->>'status' AS "accountStatus",
+                to_jsonb(u)->>'deleted_at' AS "deletedAt",
+                s.status AS "shopStatus"
+         FROM public.printflow_users u
+         LEFT JOIN public.printflow_shop_mappings m ON m.client_shop_id = u.shop_id
+         LEFT JOIN public.shops s ON s.id::text = m.neon_shop_id::text OR s.id::text = u.shop_id
+         WHERE u.reset_auth_token_hash = $1 AND u.reset_auth_token_expires_at > NOW() AND u.role != 'ADMIN'
          LIMIT 1`,
         [tokenHash]
       );
-      if (userRes.rowCount === 1) {
-        targetEmail = userRes.rows[0].email.toLowerCase();
+      if (userRes.rowCount === 1 && isAccountEligibleForAuth(userRes.rows[0], normalizeAuthEmail(userRes.rows[0].email))) {
+        targetEmail = normalizeAuthEmail(userRes.rows[0].email);
         userIdForRevocation = userRes.rows[0].id;
         isFound = true;
         await pool.query(
@@ -3799,27 +3756,29 @@ app.post('/api/auth/reset-password', createRateLimiter(5, 15 * 60_000, { bucketK
     }
 
     // Also synchronize / check in-memory auth users
-    for (const [emailKey, memUser] of IN_MEMORY_AUTH_USERS.entries()) {
-      if (memUser.role === 'ADMIN') continue;
-      if (
-        (isFound && emailKey === targetEmail) ||
-        (!isFound &&
-          memUser.resetAuthTokenHash === tokenHash &&
-          memUser.resetAuthTokenExpiresAt &&
-          memUser.resetAuthTokenExpiresAt > Date.now())
-      ) {
-        targetEmail = emailKey;
-        userIdForRevocation = userIdForRevocation || memUser.id;
-        isFound = true;
-        IN_MEMORY_AUTH_USERS.set(emailKey, {
-          ...memUser,
-          passwordHash: newPasswordHash,
-          resetAuthTokenHash: null,
-          resetAuthTokenExpiresAt: null,
-          failedAttempts: 0,
-          lockoutUntil: undefined
-        });
-        break;
+    if (!IS_PRODUCTION || !isNeonDatabaseConfigured()) {
+      for (const [emailKey, memUser] of IN_MEMORY_AUTH_USERS.entries()) {
+        if (!isAccountEligibleForAuth(memUser, emailKey)) continue;
+        if (
+          (isFound && emailKey === targetEmail) ||
+          (!isFound &&
+            memUser.resetAuthTokenHash === tokenHash &&
+            memUser.resetAuthTokenExpiresAt &&
+            memUser.resetAuthTokenExpiresAt > Date.now())
+        ) {
+          targetEmail = emailKey;
+          userIdForRevocation = userIdForRevocation || memUser.id;
+          isFound = true;
+          IN_MEMORY_AUTH_USERS.set(emailKey, {
+            ...memUser,
+            passwordHash: newPasswordHash,
+            resetAuthTokenHash: null,
+            resetAuthTokenExpiresAt: null,
+            failedAttempts: 0,
+            lockoutUntil: undefined
+          });
+          break;
+        }
       }
     }
 
@@ -7401,16 +7360,16 @@ app.post('/api/auth/mfa/authenticate', createRateLimiter(8, 5 * 60_000, { bucket
 });
 
 // Password Reset Request (Anti-Enumeration)
-app.post('/api/auth/password-reset/request', createRateLimiter(5, 15 * 60_000, { bucketKey: 'auth-pw-reset-request', persistent: true, identifierExtractor: (req) => req.body?.email }), (req: Request, res: Response) => {
+app.post('/api/auth/password-reset/request', createRateLimiter(5, 15 * 60_000, { bucketKey: 'auth-pw-reset-request', persistent: true, identifierExtractor: (req) => req.body?.email }), async (req: Request, res: Response) => {
   const { email } = req.body || {};
   if (email && typeof email === 'string') {
-    const cleanEmail = email.trim().toLowerCase();
-    if (cleanEmail !== ADMIN_EMAIL) {
-      const mem = IN_MEMORY_AUTH_USERS.get(cleanEmail);
-      if (!mem || mem.role !== 'ADMIN') {
+    const cleanEmail = normalizeAuthEmail(email);
+    try {
+      const lookup = await findCanonicalRegisteredUserByEmail(cleanEmail);
+      if (isAccountEligibleForAuth(lookup.user, cleanEmail)) {
         createPasswordResetToken(cleanEmail);
       }
-    }
+    } catch {}
   }
   // Constant-response preventing account enumeration
   return res.json({
