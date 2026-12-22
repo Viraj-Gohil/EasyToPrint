@@ -883,10 +883,14 @@ export class PrintAgentService {
       this.notifyPairProgress('Authenticating shop...');
       const normalizedUrl = normalizeAgentServerUrl(pairingData.serverUrl);
       const currentCfg = localVault.getConfig();
+      const sameShopAgentId =
+        currentCfg.agentId && (!currentCfg.shopId || currentCfg.shopId === pairingData.shopId)
+          ? currentCfg.agentId
+          : undefined;
       const res = await this.apiClient.pairDevice({
         ...pairingData,
         serverUrl: normalizedUrl,
-        agentId: currentCfg.agentId || undefined
+        agentId: sameShopAgentId
       });
       if (!res.success) return { success: false, error: res.error, code: res.code, activeDevice: res.activeDevice };
 

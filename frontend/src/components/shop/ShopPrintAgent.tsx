@@ -97,7 +97,7 @@ export const ShopPrintAgent: React.FC = () => {
   };
 
   const visibleToken =
-    (issuedToken?.shopId === shopAgent.shopId ? issuedToken.token : '') ||
+    (issuedToken?.shopId === activeShop?.id ? issuedToken.token : '') ||
     shopAgent.authToken ||
     defaultToken;
 
@@ -188,11 +188,37 @@ export const ShopPrintAgent: React.FC = () => {
     };
   }, [shopAgent.id, shopAgent.shopId]);
 
+  const copyTextSafely = async (text: string): Promise<boolean> => {
+    if (!text) return false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {}
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
   const copyToken = async () => {
     if (!visibleToken) return;
-    await navigator.clipboard.writeText(visibleToken);
-    setTokenCopied(true);
-    setTimeout(() => setTokenCopied(false), 2000);
+    const copied = await copyTextSafely(visibleToken);
+    if (copied) {
+      setTokenCopied(true);
+      setTimeout(() => setTokenCopied(false), 2000);
+    }
   };
 
   const handleRegenerateToken = async () => {
@@ -201,11 +227,13 @@ export const ShopPrintAgent: React.FC = () => {
     try {
       const result = await regenerateAgentToken(shopAgent.id);
       if (result.success && result.token) {
-        setIssuedToken({ shopId: shopAgent.shopId, token: result.token });
-        await navigator.clipboard.writeText(result.token);
-        setTokenCopied(true);
+        setIssuedToken({ shopId: activeShop?.id || shopAgent.shopId, token: result.token });
+        const copied = await copyTextSafely(result.token);
+        if (copied) {
+          setTokenCopied(true);
+          setTimeout(() => setTokenCopied(false), 2500);
+        }
         setRegenSuccessMsg('New token generated and copied to clipboard. Update your desktop agent.');
-        setTimeout(() => setTokenCopied(false), 2500);
         setTimeout(() => setRegenSuccessMsg(null), 6000);
       }
     } finally {

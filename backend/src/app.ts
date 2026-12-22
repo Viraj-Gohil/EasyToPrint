@@ -9281,7 +9281,8 @@ app.post('/api/agent/pair', createRateLimiter(20, 60_000, { bucketKey: 'agent-pa
   } catch (error: any) {
     logger.error('Print agent pairing failed', { error: deepRedact(error) });
     const msg = error?.message || '';
-    return res.status(400).json({ success: false, error: msg || 'Agent pairing failed.' });
+    const isAuthError = /invalid|unauthorized|revoked/i.test(msg);
+    return res.status(isAuthError ? 401 : 400).json({ success: false, error: msg || 'Agent pairing failed.' });
   }
 });
 

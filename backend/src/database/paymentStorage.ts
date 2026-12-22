@@ -3287,36 +3287,62 @@ export async function issuePrintAgentToken(params: {
   let pgSucceeded = false;
   if (isNeonDatabaseConfigured()) {
     const pool = requirePostgresPool();
-    const existingRes = await pool.query(
-      `SELECT shop_id FROM print_agent_devices WHERE agent_id = $1 LIMIT 1`,
-      [params.agentId]
-    );
-    if (existingRes.rowCount === 1 && existingRes.rows[0]?.shop_id) {
-      const existingCanonShopId = await resolvePrintFlowShopId(String(existingRes.rows[0].shop_id));
-      if (existingCanonShopId !== canonicalShopId && String(existingRes.rows[0].shop_id) !== params.shopId) {
-        throw new Error('Agent device belongs to a different shop');
-      }
-    }
+    const candidateShopIds = await getCandidateShopIds(params.shopId);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
 
-    const result = await pool.query(
-      `INSERT INTO print_agent_devices (agent_id, shop_id, device_name, token_hash, is_revoked, revocation_reason, status, last_seen, updated_at)
-       VALUES ($1, $2, $3, $4, false, NULL, 'OFFLINE', NULL, NOW())
-       ON CONFLICT (agent_id) DO UPDATE SET
-         shop_id = EXCLUDED.shop_id,
-         device_name = EXCLUDED.device_name,
-         token_hash = EXCLUDED.token_hash,
-         is_revoked = false,
-         revocation_reason = NULL,
-         status = 'OFFLINE',
-         last_seen = NULL,
-         updated_at = NOW()
-       RETURNING agent_id`,
-      [params.agentId, canonicalShopId, params.deviceName, tokenHash]
-    );
-    if (result.rowCount !== 1) {
-      throw new Error('Failed to persist regenerated agent token in PostgreSQL.');
+      const existingRes = await client.query(
+        `SELECT shop_id FROM print_agent_devices WHERE agent_id = $1 LIMIT 1 FOR UPDATE`,
+        [params.agentId]
+      );
+      if (existingRes.rowCount === 1 && existingRes.rows[0]?.shop_id) {
+        const existingCanonShopId = await resolvePrintFlowShopId(String(existingRes.rows[0].shop_id));
+        if (existingCanonShopId !== canonicalShopId && String(existingRes.rows[0].shop_id) !== params.shopId) {
+          throw new Error('Agent device belongs to a different shop');
+        }
+      }
+
+      // Atomically revoke all other active tokens/devices for this shop before activating the new token
+      await client.query(
+        `UPDATE print_agent_devices
+         SET is_revoked = true,
+             status = 'DISCONNECTED',
+             revocation_reason = 'TOKEN_REGENERATED',
+             updated_at = NOW()
+         WHERE (shop_id = ANY($1::text[]) OR shop_id = $2)
+           AND agent_id != $3
+           AND is_revoked = false`,
+        [candidateShopIds, canonicalShopId, params.agentId]
+      );
+
+      const result = await client.query(
+        `INSERT INTO print_agent_devices (agent_id, shop_id, device_name, token_hash, is_revoked, revocation_reason, status, last_seen, updated_at)
+         VALUES ($1, $2, $3, $4, false, NULL, 'OFFLINE', NULL, NOW())
+         ON CONFLICT (agent_id) DO UPDATE SET
+           shop_id = EXCLUDED.shop_id,
+           device_name = EXCLUDED.device_name,
+           token_hash = EXCLUDED.token_hash,
+           is_revoked = false,
+           revocation_reason = NULL,
+           status = 'OFFLINE',
+           last_seen = NULL,
+           updated_at = NOW()
+         RETURNING agent_id`,
+        [params.agentId, canonicalShopId, params.deviceName, tokenHash]
+      );
+      if (result.rowCount !== 1) {
+        throw new Error('Failed to persist regenerated agent token in PostgreSQL.');
+      }
+
+      await client.query('COMMIT');
+      pgSucceeded = true;
+    } catch (txErr) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw txErr;
+    } finally {
+      client.release();
     }
-    pgSucceeded = true;
   }
 
   // Ensure persistent storage in local vault for test suite and offline resilience
@@ -3327,12 +3353,21 @@ export async function issuePrintAgentToken(params: {
     if (existingVaultDevice?.shop_id && existingVaultDevice.shop_id !== canonicalShopId && existingVaultDevice.shop_id !== params.shopId) {
       throw new Error('Agent device belongs to a different shop');
     }
+    for (const [id, dev] of Object.entries(vault.agentDevices)) {
+      if (id !== params.agentId && (dev.shop_id === canonicalShopId || dev.shop_id === params.shopId) && !dev.is_revoked) {
+        dev.is_revoked = true;
+        dev.status = 'DISCONNECTED';
+        dev.revocation_reason = 'TOKEN_REGENERATED';
+        dev.updated_at = new Date().toISOString();
+      }
+    }
     vault.agentDevices[params.agentId] = {
       agent_id: params.agentId,
       shop_id: canonicalShopId,
       device_name: params.deviceName,
       token_hash: tokenHash,
       is_revoked: false,
+      revocation_reason: null,
       status: 'OFFLINE',
       last_seen: null,
       created_at: existingVaultDevice?.created_at || new Date().toISOString(),
@@ -3374,10 +3409,29 @@ export async function pairPrintAgent(params: {
       const pool = requirePostgresPool();
       if (!isAuthorizedDefaultToken) {
         const tokenCheck = await pool.query(
-          `SELECT agent_id, shop_id FROM print_agent_devices WHERE token_hash = $1 LIMIT 1`,
+          `SELECT agent_id, shop_id, is_revoked FROM print_agent_devices WHERE token_hash = $1 LIMIT 1`,
           [tokenHash]
         );
-        if (tokenCheck.rowCount && tokenCheck.rows.length > 0 && !candidateShopIds.includes(tokenCheck.rows[0].shop_id)) {
+        if (!tokenCheck.rowCount || tokenCheck.rows.length === 0) {
+          throw new Error('Invalid or unauthorized agent token for this shop.');
+        }
+        const matched = tokenCheck.rows[0];
+        if (matched.is_revoked) {
+          throw new Error('Invalid or unauthorized agent token for this shop.');
+        }
+        const matchedCanon = await resolvePrintFlowShopId(String(matched.shop_id));
+        if (!candidateShopIds.includes(matched.shop_id) && matchedCanon !== canonicalShopId) {
+          throw new Error('Invalid or unauthorized agent token for this shop.');
+        }
+      } else {
+        // Reject stale default token if the shop already has an active rotated token
+        const activeRotated = await pool.query(
+          `SELECT token_hash FROM print_agent_devices
+           WHERE (shop_id = ANY($1::text[]) OR shop_id = $2) AND is_revoked = false
+           LIMIT 1`,
+          [candidateShopIds, canonicalShopId]
+        );
+        if (activeRotated.rowCount && activeRotated.rows[0]?.token_hash && activeRotated.rows[0].token_hash !== tokenHash) {
           throw new Error('Invalid or unauthorized agent token for this shop.');
         }
       }
@@ -3487,10 +3541,26 @@ export async function pairPrintAgent(params: {
     }
   }
 
-  // Update fallback local vault
+  // Update fallback local vault (and enforce token validation when PG is not configured)
   try {
     const vault = readLocalAgentVault();
     vault.agentDevices = vault.agentDevices || {};
+
+    if (!isNeonDatabaseConfigured()) {
+      if (!isAuthorizedDefaultToken) {
+        const matchingVaultDev = Object.values(vault.agentDevices).find((dev) => dev.token_hash === tokenHash);
+        if (!matchingVaultDev || matchingVaultDev.is_revoked || (matchingVaultDev.shop_id !== canonicalShopId && !candidateShopIds.includes(matchingVaultDev.shop_id))) {
+          throw new Error('Invalid or unauthorized agent token for this shop.');
+        }
+      } else {
+        const activeShopVaultDev = Object.values(vault.agentDevices).find(
+          (dev) => (dev.shop_id === canonicalShopId || candidateShopIds.includes(dev.shop_id)) && !dev.is_revoked
+        );
+        if (activeShopVaultDev && activeShopVaultDev.token_hash !== tokenHash) {
+          throw new Error('Invalid or unauthorized agent token for this shop.');
+        }
+      }
+    }
 
     let targetAgentId = params.agentId;
     let handoverFrom: string | null = null;

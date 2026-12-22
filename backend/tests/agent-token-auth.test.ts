@@ -111,6 +111,40 @@ test('Agent token rotation enforces shop-owner auth, cross-tenant isolation, ses
     const oldAuth = await authenticatePrintAgent({ agentId: agentA, token: firstToken, targetShopId: shopA });
     assert.equal(oldAuth.valid, false);
 
+    // 6b. Pairing via /api/agent/pair with OLD revoked token or random token is rejected with 401
+    const pairOldRes = await fetch(`${baseUrl}/api/agent/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shopId: shopA, authToken: firstToken, deviceName: 'COUNTER-PC01' })
+    });
+    assert.equal(pairOldRes.status, 401);
+
+    const pairRandomRes = await fetch(`${baseUrl}/api/agent/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shopId: shopA, authToken: 'agt_tok_invalid_random_token_123456', deviceName: 'COUNTER-PC01' })
+    });
+    assert.equal(pairRandomRes.status, 401);
+
+    // 6c. Pairing via /api/agent/pair with NEW token against DIFFERENT shop is rejected with 401
+    const pairWrongShopRes = await fetch(`${baseUrl}/api/agent/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shopId: shopB, authToken: secondToken, deviceName: 'COUNTER-PC01' })
+    });
+    assert.equal(pairWrongShopRes.status, 401);
+
+    // 6d. Pairing via /api/agent/pair with NEW token against own shop succeeds
+    const pairNewRes = await fetch(`${baseUrl}/api/agent/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shopId: shopA, authToken: secondToken, deviceName: 'COUNTER-PC01', agentId: agentA })
+    });
+    assert.equal(pairNewRes.status, 200);
+    const pairNewJson = (await pairNewRes.json()) as any;
+    assert.equal(pairNewJson.success, true);
+    assert.equal(pairNewJson.status, 'ONLINE');
+
     const newAuth = await authenticatePrintAgent({ agentId: agentA, token: secondToken, targetShopId: shopA });
     assert.equal(newAuth.valid, true);
     assert.equal(newAuth.shopId, shopA);
