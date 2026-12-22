@@ -1,0 +1,156 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import app from '../src/app';
+import { activeServerSessions, createSecureSession, getSessionCookieOptions } from '../src/utils/security';
+import { authenticatePrintAgent, pairPrintAgent } from '../src/database/paymentStorage';
+
+test('Frontend regenerateAgentToken uses authenticatedFetch (no same-origin credentials)', () => {
+  const storePath = path.resolve(process.cwd(), '../frontend/src/lib/store.tsx');
+  const src = fs.readFileSync(storePath, 'utf8');
+  assert.doesNotMatch(src, /credentials:\s*['"]same-origin['"]/);
+  assert.match(src, /authenticatedFetch\(`\/api\/agent\/\$\{encodeURIComponent\(agentId\)\}\/rotate-token`/);
+});
+
+test('Session cookie options support cross-origin production requests', () => {
+  const origEnv = process.env.NODE_ENV;
+  try {
+    process.env.NODE_ENV = 'production';
+    const opts = getSessionCookieOptions();
+    assert.equal(opts.httpOnly, true);
+    assert.equal(opts.secure, true);
+    assert.equal(opts.sameSite, 'none');
+  } finally {
+    process.env.NODE_ENV = origEnv;
+  }
+});
+
+test('Agent token rotation enforces shop-owner auth, cross-tenant isolation, session persistence, and old-token revocation', async () => {
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  const shopA = `shop_tok_a_${Date.now()}`;
+  const shopB = `shop_tok_b_${Date.now()}`;
+  const agentA = `agent_${shopA}`;
+
+  try {
+    // 1. Unauthenticated rotate-token is rejected with 401
+    const unauthRes = await fetch(`${baseUrl}/api/agent/${agentA}/rotate-token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ agentId: agentA, shopId: shopA })
+    });
+    assert.equal(unauthRes.status, 401);
+
+    // 2. Create authenticated shop owner session & simulate backend restart by clearing activeServerSessions
+    const { signedCookie } = createSecureSession({
+      id: `usr_${Date.now()}`,
+      email: `owner_${Date.now()}@example.com`,
+      role: 'SHOP_OWNER',
+      shopId: shopA,
+      fullName: 'Shop A Owner',
+      authScope: 'FULL'
+    });
+    activeServerSessions.clear();
+
+    const cookieHeader = `printflow_session=${encodeURIComponent(signedCookie)}`;
+
+    // 3. Session persists after simulated restart
+    const sessRes = await fetch(`${baseUrl}/api/auth/session`, {
+      headers: { Cookie: cookieHeader }
+    });
+    assert.equal(sessRes.status, 200);
+    const sessJson = (await sessRes.json()) as any;
+    assert.equal(sessJson.success, true);
+    assert.equal(sessJson.user.shopId, shopA);
+
+    // 4. First token generation succeeds for own shop
+    const rot1Res = await fetch(`${baseUrl}/api/agent/${agentA}/rotate-token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookieHeader
+      },
+      body: JSON.stringify({ agentId: agentA, shopId: shopA, deviceName: 'COUNTER-PC01' })
+    });
+    assert.equal(rot1Res.status, 200);
+    const rot1Json = (await rot1Res.json()) as any;
+    assert.equal(rot1Json.success, true);
+    const firstToken = rot1Json.newAuthToken;
+    assert.ok(firstToken && firstToken.startsWith('agt_tok_'));
+
+    // 5. Cross-shop token generation is blocked with 403
+    const crossShopRes = await fetch(`${baseUrl}/api/agent/agent_${shopB}/rotate-token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookieHeader
+      },
+      body: JSON.stringify({ agentId: `agent_${shopB}`, shopId: shopB })
+    });
+    assert.equal(crossShopRes.status, 403);
+
+    // 6. Regenerating token revokes firstToken and activates secondToken
+    const rot2Res = await fetch(`${baseUrl}/api/agent/${agentA}/rotate-token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookieHeader
+      },
+      body: JSON.stringify({ agentId: agentA, shopId: shopA, deviceName: 'COUNTER-PC01' })
+    });
+    assert.equal(rot2Res.status, 200);
+    const rot2Json = (await rot2Res.json()) as any;
+    const secondToken = rot2Json.newAuthToken;
+    assert.ok(secondToken && secondToken !== firstToken);
+
+    const oldAuth = await authenticatePrintAgent({ agentId: agentA, token: firstToken, targetShopId: shopA });
+    assert.equal(oldAuth.valid, false);
+
+    const newAuth = await authenticatePrintAgent({ agentId: agentA, token: secondToken, targetShopId: shopA });
+    assert.equal(newAuth.valid, true);
+    assert.equal(newAuth.shopId, shopA);
+
+    // 7. Heartbeat with new token succeeds & active-status shows ONLINE
+    const hbRes = await fetch(`${baseUrl}/api/agent/heartbeat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-agent-id': agentA,
+        'x-agent-token': secondToken
+      },
+      body: JSON.stringify({ shopId: shopA, printers: [] })
+    });
+    assert.equal(hbRes.status, 200);
+
+    const statusRes = await fetch(`${baseUrl}/api/agent/active-status?shopId=${encodeURIComponent(shopA)}`, {
+      headers: { Cookie: cookieHeader }
+    });
+    assert.equal(statusRes.status, 200);
+    const statusJson = (await statusRes.json()) as any;
+    assert.equal(statusJson.status, 'ONLINE');
+
+    // 8. Automatic device handover revokes old device session
+    const pairedNew = await pairPrintAgent({
+      shopId: shopA,
+      token: secondToken,
+      deviceName: 'COUNTER-PC02',
+      agentId: `agent_${shopA}_pc02`
+    });
+    assert.ok(pairedNew);
+    const oldDeviceAfterHandover = await authenticatePrintAgent({
+      agentId: agentA,
+      token: secondToken,
+      targetShopId: shopA
+    });
+    assert.equal(oldDeviceAfterHandover.valid, false);
+    assert.equal(oldDeviceAfterHandover.code, 'SESSION_REPLACED');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    setTimeout(() => process.exit(process.exitCode ?? 0), 50);
+  }
+});

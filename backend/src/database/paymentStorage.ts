@@ -3286,34 +3286,47 @@ export async function issuePrintAgentToken(params: {
 
   let pgSucceeded = false;
   if (isNeonDatabaseConfigured()) {
-    try {
-      const pool = requirePostgresPool();
-      const result = await pool.query(
-        `INSERT INTO print_agent_devices (agent_id, shop_id, device_name, token_hash, is_revoked, status, last_seen, updated_at)
-         VALUES ($1, $2, $3, $4, false, 'OFFLINE', NULL, NOW())
-         ON CONFLICT (agent_id) DO UPDATE SET
-           shop_id = EXCLUDED.shop_id,
-           device_name = EXCLUDED.device_name,
-           token_hash = EXCLUDED.token_hash,
-           is_revoked = false,
-           status = 'OFFLINE',
-           last_seen = NULL,
-           updated_at = NOW()
-         RETURNING agent_id`,
-        [params.agentId, canonicalShopId, params.deviceName, tokenHash]
-      );
-      if (result.rowCount === 1) {
-        pgSucceeded = true;
+    const pool = requirePostgresPool();
+    const existingRes = await pool.query(
+      `SELECT shop_id FROM print_agent_devices WHERE agent_id = $1 LIMIT 1`,
+      [params.agentId]
+    );
+    if (existingRes.rowCount === 1 && existingRes.rows[0]?.shop_id) {
+      const existingCanonShopId = await resolvePrintFlowShopId(String(existingRes.rows[0].shop_id));
+      if (existingCanonShopId !== canonicalShopId && String(existingRes.rows[0].shop_id) !== params.shopId) {
+        throw new Error('Agent device belongs to a different shop');
       }
-    } catch (dbErr) {
-      console.warn('[issuePrintAgentToken] PostgreSQL notice:', dbErr instanceof Error ? dbErr.message : dbErr);
     }
+
+    const result = await pool.query(
+      `INSERT INTO print_agent_devices (agent_id, shop_id, device_name, token_hash, is_revoked, revocation_reason, status, last_seen, updated_at)
+       VALUES ($1, $2, $3, $4, false, NULL, 'OFFLINE', NULL, NOW())
+       ON CONFLICT (agent_id) DO UPDATE SET
+         shop_id = EXCLUDED.shop_id,
+         device_name = EXCLUDED.device_name,
+         token_hash = EXCLUDED.token_hash,
+         is_revoked = false,
+         revocation_reason = NULL,
+         status = 'OFFLINE',
+         last_seen = NULL,
+         updated_at = NOW()
+       RETURNING agent_id`,
+      [params.agentId, canonicalShopId, params.deviceName, tokenHash]
+    );
+    if (result.rowCount !== 1) {
+      throw new Error('Failed to persist regenerated agent token in PostgreSQL.');
+    }
+    pgSucceeded = true;
   }
 
   // Ensure persistent storage in local vault for test suite and offline resilience
   try {
     const vault = readLocalAgentVault();
     vault.agentDevices = vault.agentDevices || {};
+    const existingVaultDevice = vault.agentDevices[params.agentId];
+    if (existingVaultDevice?.shop_id && existingVaultDevice.shop_id !== canonicalShopId && existingVaultDevice.shop_id !== params.shopId) {
+      throw new Error('Agent device belongs to a different shop');
+    }
     vault.agentDevices[params.agentId] = {
       agent_id: params.agentId,
       shop_id: canonicalShopId,
@@ -3322,13 +3335,15 @@ export async function issuePrintAgentToken(params: {
       is_revoked: false,
       status: 'OFFLINE',
       last_seen: null,
-      created_at: vault.agentDevices[params.agentId]?.created_at || new Date().toISOString(),
+      created_at: existingVaultDevice?.created_at || new Date().toISOString(),
       updated_at: new Date().toISOString(),
-      printers: vault.agentDevices[params.agentId]?.printers || []
+      printers: existingVaultDevice?.printers || []
     };
     writeLocalAgentVault(vault);
   } catch (vaultErr) {
-    if (!pgSucceeded) throw vaultErr;
+    if (!pgSucceeded || (vaultErr instanceof Error && vaultErr.message.includes('different shop'))) {
+      throw vaultErr;
+    }
   }
 
   return { agentId: params.agentId, token };

@@ -1836,12 +1836,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const regenerateAgentToken = async (agentId: string) => {
     try {
-      const url = apiUrl(`/api/agent/${encodeURIComponent(agentId)}/rotate-token`);
-      const response = await fetch(url, {
+      const response = await authenticatedFetch(`/api/agent/${encodeURIComponent(agentId)}/rotate-token`, {
         method: 'POST',
-        credentials: 'same-origin',
         headers: {
-          'Content-Type': 'application/json',
           'x-shop-id': activeShop.id
         },
         body: JSON.stringify({
@@ -1850,15 +1847,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           deviceName: `${(activeShop.slug || 'COUNTER').toUpperCase().slice(0, 8)}-PC01`
         })
       });
-      const data = (await response.json()) as {
+      const parsed = await parseJsonResponse<{
         success?: boolean;
         newAuthToken?: string;
         token?: string;
         error?: string;
-      };
-      const newToken = data.newAuthToken || data.token;
-      if (!response.ok || !data.success || !newToken) {
-        const error = data.error || `Token generation failed (HTTP ${response.status})`;
+      }>(response);
+      const data = parsed.data;
+      const newToken = data?.newAuthToken || data?.token;
+      if (!response.ok || !data?.success || !newToken) {
+        const error = data?.error || parsed.error || `Token generation failed (HTTP ${response.status})`;
         showToast('Token Generation Failed', error, 'error', 4000);
         return { success: false, error };
       }

@@ -11079,16 +11079,18 @@ app.get('/api/agent/jobs/:id/file', createRateLimiter(60, 60_000, { bucketKey: '
 
 // Rotate / Issue Agent Token (Requires authenticated Shop Owner or Admin)
 const handleRotateAgentToken = async (req: Request, res: Response) => {
-  const agentId = req.params.agentId || req.body.agentId || `agent_${req.body.shopId || Date.now()}`;
   const user = (req as any).authenticatedUser as ServerSession | undefined;
-  const { shopId, deviceName } = req.body;
-
   const isSuperAdmin = user?.role === 'ADMIN';
   const isShopOwner = user?.role === 'SHOP_OWNER' && Boolean(user.shopId);
 
   if (!isSuperAdmin && !isShopOwner) {
     return res.status(403).json({ success: false, error: 'Authenticated shop owner access is required' });
   }
+
+  const rawShopId = req.body?.shopId ?? (isShopOwner ? user?.shopId : undefined);
+  const shopId = typeof rawShopId === 'string' ? rawShopId.trim() : '';
+  const agentId = req.params.agentId || req.body?.agentId || (shopId ? `agent_${shopId}_primary` : '');
+  const deviceName = req.body?.deviceName;
 
   if (isShopOwner && !isSuperAdmin) {
     const authorizedShopId = user?.shopId;
@@ -11121,6 +11123,11 @@ const handleRotateAgentToken = async (req: Request, res: Response) => {
 
   try {
     const issued = await issuePrintAgentToken({ agentId, shopId, deviceName: safeDeviceName });
+    logger.info('[Agent] Auth token regenerated', {
+      agentId: issued.agentId,
+      shopId,
+      issuedByUserId: user?.userId || null
+    });
     return res.json({
       success: true,
       newAuthToken: issued.token,
@@ -11129,15 +11136,15 @@ const handleRotateAgentToken = async (req: Request, res: Response) => {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Agent token could not be persisted.';
-    logger.error('Print agent token issuance notice', { error: deepRedact(error) });
+    logger.error('Print agent token issuance failed', {
+      agentId,
+      shopId,
+      error: deepRedact(error)
+    });
     if (message.includes('different shop')) return res.status(403).json({ success: false, error: message });
-    // Issue resilient fallback token so counter and print agent operations are never blocked
-    const fallbackToken = getDeterministicAgentToken(shopId);
-    return res.json({
-      success: true,
-      newAuthToken: fallbackToken,
-      token: fallbackToken,
-      agentId: agentId || `agent_${shopId}_primary`
+    return res.status(503).json({
+      success: false,
+      error: 'Agent credential storage is temporarily unavailable. Please try again.'
     });
   }
 };
