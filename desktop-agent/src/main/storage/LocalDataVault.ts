@@ -375,6 +375,7 @@ export class LocalDataVault {
     }
 
     this.config = { ...this.config, ...sanitizedPartial };
+    this.config.hasStoredCredentials = Boolean(this.config.authToken);
     try {
       this.writeConfigFile(this.config);
       this.credentialStorageSecure = true;

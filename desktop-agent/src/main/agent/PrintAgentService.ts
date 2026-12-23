@@ -442,7 +442,7 @@ export class PrintAgentService {
     const shouldResumeQueue = this.currentStatus !== 'ONLINE';
     try {
       const config = localVault.getConfig();
-      if (!config.authToken || !config.hasStoredCredentials || !config.agentId) {
+      if (!config.authToken || !config.agentId) {
         return { success: false, status: 'DISCONNECTED' };
       }
       let metricsPayload: any;
@@ -904,6 +904,7 @@ export class PrintAgentService {
           shopId: res.shopId || pairingData.shopId,
           shopSlug: (res.shopId || pairingData.shopId).replace(/^shop_/, '').replace(/_/g, '-'),
           authToken: pairingData.authToken,
+          hasStoredCredentials: true,
           agentId: res.agentId || '',
           deviceName: pairingData.deviceName || 'EasyToPrint Counter'
         });
