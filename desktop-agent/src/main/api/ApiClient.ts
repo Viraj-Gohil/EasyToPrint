@@ -221,6 +221,34 @@ export class ApiClient {
   }
 
   /**
+   * Notifies the backend that this agent is going OFFLINE during normal app shutdown
+   * without revoking stored credentials so reopening reconnects seamlessly.
+   */
+  public async notifyOffline(timeoutMs = 1500): Promise<{ success: boolean }> {
+    if (!this.config.agentId || !this.config.authToken) {
+      return { success: false };
+    }
+    const url = `${this.getBaseUrl()}/api/agent/offline`;
+    try {
+      const response = await this.fetchWithTimeout(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            ...this.getHeaders(),
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ shopId: this.config.shopId })
+        },
+        timeoutMs
+      );
+      return { success: response.ok };
+    } catch {
+      return { success: false };
+    }
+  }
+
+  /**
    * Sends heartbeat ping to maintain online status and acknowledge connectivity
    */
   public async sendHeartbeat(metricsPayload?: any): Promise<{

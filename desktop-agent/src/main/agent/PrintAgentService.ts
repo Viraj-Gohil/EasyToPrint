@@ -322,6 +322,7 @@ export class PrintAgentService {
   public stop(): void {
     this.networkAvailable = false;
     this.backgroundLoopsActive = false;
+    this.configRevision++;
     outboxManager.setNetworkAvailable(false);
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
@@ -335,10 +336,31 @@ export class PrintAgentService {
       clearInterval(this.printerScanTimer);
       this.printerScanTimer = undefined;
     }
+
+    // Safely handle any in-progress jobs before shutdown without losing records or duplicate printing
+    const inProgressJobs = localVault.getAllJobs().filter(
+      (job) => job.printStatus === 'PRINTING' || job.printStatus === 'DOWNLOADING'
+    );
+    for (const job of inProgressJobs) {
+      job.printStatus = 'REQUIRES_ATTENTION';
+      job.errorMessage = 'Printing interrupted: EasyToPrint Desktop Agent was closed. Verify physical print output before resuming.';
+      job.updatedAt = new Date().toISOString();
+      localVault.saveJob(job);
+      logger.warn('SPOOLER', `Job ${job.id} interrupted on shutdown; marked REQUIRES_ATTENTION.`);
+    }
+
     outboxManager.stopWorker();
     this.mainWindow = null;
     this.setStatus('OFFLINE');
     logger.info('AGENT', 'EasyToPrint Agent service stopped.');
+  }
+
+  public async prepareForAppShutdown(): Promise<void> {
+    const config = localVault.getConfig();
+    this.stop();
+    if (config.agentId && config.authToken) {
+      await this.apiClient.notifyOffline(1500).catch(() => ({ success: false }));
+    }
   }
 
   private startBackgroundLoops(): void {

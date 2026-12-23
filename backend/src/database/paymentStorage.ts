@@ -3777,6 +3777,41 @@ export async function revokePrintAgent(agentId: string): Promise<boolean> {
   return pgSuccess;
 }
 
+export async function markPrintAgentOffline(params: {
+  agentId: string;
+  token: string;
+}): Promise<{ success: boolean; shopId?: string }> {
+  const auth = await authenticatePrintAgent({ agentId: params.agentId, token: params.token });
+  if (!auth.valid || !auth.shopId) {
+    return { success: false };
+  }
+
+  if (isNeonDatabaseConfigured()) {
+    try {
+      const pool = requirePostgresPool();
+      await pool.query(
+        `UPDATE print_agent_devices
+         SET status = 'OFFLINE', updated_at = NOW()
+         WHERE agent_id = $1 AND is_revoked = false`,
+        [params.agentId]
+      );
+    } catch (err) {
+      console.warn('[markPrintAgentOffline] PostgreSQL notice:', err instanceof Error ? err.message : err);
+    }
+  }
+
+  try {
+    const vault = readLocalAgentVault();
+    if (vault.agentDevices?.[params.agentId] && !vault.agentDevices[params.agentId].is_revoked) {
+      vault.agentDevices[params.agentId].status = 'OFFLINE';
+      vault.agentDevices[params.agentId].updated_at = new Date().toISOString();
+      writeLocalAgentVault(vault);
+    }
+  } catch {}
+
+  return { success: true, shopId: auth.shopId };
+}
+
 export async function disconnectPrintAgent(params: {
   agentId?: string;
   token?: string;

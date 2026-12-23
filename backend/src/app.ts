@@ -86,6 +86,7 @@ import {
   authenticatePrintAgent,
   revokePrintAgent,
   disconnectPrintAgent,
+  markPrintAgentOffline,
   getActivePrintAgentForShop,
   getPrintAgentStatus,
   savePrintAgentPrinters,
@@ -9353,6 +9354,26 @@ app.get('/api/agent/active-status', createRateLimiter(60, 60_000, { bucketKey: '
     return res.json({ success: true, ...status });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: 'Unable to query active agent status' });
+  }
+});
+
+// Graceful Agent Offline Notification on App Exit (Preserves Credentials & Device Identity)
+app.post('/api/agent/offline', createRateLimiter(60, 60_000, { bucketKey: 'agent-offline' }), async (req: Request, res: Response) => {
+  const agentToken = req.headers['x-agent-token'] as string;
+  const agentId = req.headers['x-agent-id'] as string;
+  if (!agentToken || !agentId) {
+    return res.status(401).json({ success: false, error: 'Missing agent device credentials' });
+  }
+
+  try {
+    const result = await markPrintAgentOffline({ agentId, token: agentToken });
+    if (!result.success) {
+      return res.status(403).json({ success: false, error: 'Invalid or revoked agent credentials' });
+    }
+    return res.json({ success: true, status: 'OFFLINE', shopId: result.shopId });
+  } catch (err) {
+    logger.warn('Agent offline notification notice', { agentId, error: deepRedact(err) });
+    return res.status(503).json({ success: false, error: 'Agent status update unavailable' });
   }
 });
 

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification, shell, dialog, clipboard, protocol, powerMonitor } from 'electron';
+import { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, nativeTheme, Notification, shell, dialog, clipboard, protocol, powerMonitor } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -55,7 +55,8 @@ let autoUpdateService: AutoUpdateService | null = null;
 let unsubscribeConnectivity: (() => void) | null = null;
 let isQuitting = false;
 let hasShutdownServices = false;
-let hasShownTrayMinimizeHint = false;
+let shutdownPromise: Promise<void> | null = null;
+let hasCompletedGracefulShutdown = false;
 let lastNotifiedStatus: AgentConnectionStatus | null = null;
 const notifiedJobIds = new Set<string>();
 let hasShownFatalDialog = false;
@@ -163,6 +164,25 @@ function assertTrustedIpcSender(event: Electron.IpcMainInvokeEvent | Electron.Ip
   if (!isAppBundle && !isTrustedDev) {
     throw new Error('Unauthorized IPC frame origin.');
   }
+}
+
+async function gracefulShutdownAndQuit(): Promise<void> {
+  electronApp.isQuitting = true;
+  isQuitting = true;
+  if (shutdownPromise) {
+    return shutdownPromise;
+  }
+  shutdownPromise = (async () => {
+    try {
+      await Promise.race([
+        agentService.prepareForAppShutdown(),
+        new Promise<void>((resolve) => setTimeout(resolve, 1800))
+      ]);
+    } catch {}
+    shutdownBackgroundServices();
+    hasCompletedGracefulShutdown = true;
+  })();
+  return shutdownPromise;
 }
 
 function shutdownBackgroundServices(): void {
@@ -291,6 +311,11 @@ if (!gotTheLock) {
     try {
       registerAppProtocolHandler();
       localVault.reloadConfig();
+      const initialThemePref = localVault.getConfig().themePreference;
+      nativeTheme.themeSource =
+        initialThemePref === 'light' || initialThemePref === 'dark' || initialThemePref === 'system'
+          ? initialThemePref
+          : 'system';
       createMainWindow();
       createSystemTray();
 
@@ -468,7 +493,7 @@ function createMainWindow() {
     minHeight: 600,
     title: 'EasyToPrint',
     icon: windowIcon,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0B1120' : '#F7F8F7',
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -559,17 +584,15 @@ function createMainWindow() {
   });
 
   mainWindow.on('close', (event) => {
-    // Closing the window hides EasyToPrint to the Windows system tray so background printing stays active.
-    if (!isQuitting && !electronApp.isQuitting && tray && !tray.isDestroyed()) {
+    if (!hasCompletedGracefulShutdown) {
       event.preventDefault();
-      mainWindow?.hide();
-      if (!hasShownTrayMinimizeHint) {
-        hasShownTrayMinimizeHint = true;
-        showAgentNotification(
-          'EasyToPrint Running in Background',
-          'EasyToPrint remains active in the system tray to process incoming print jobs.'
-        );
-      }
+      void gracefulShutdownAndQuit().finally(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.removeAllListeners('close');
+          mainWindow.close();
+        }
+        app.quit();
+      });
       return;
     }
 
@@ -752,12 +775,17 @@ ipcMain.handle('agent:save-config', (event, partial: unknown) => {
     'selectedPrinterName',
     'disabledPrinterNames',
     'allowColorFallback',
-    'spoolerTimeoutMs'
+    'spoolerTimeoutMs',
+    'themePreference'
   ]);
   if (Object.keys(settings).some((key) => !allowedKeys.has(key))) {
     return { success: false, error: 'Unsupported agent setting.' };
   }
   if (
+    (settings.themePreference !== undefined &&
+      settings.themePreference !== 'light' &&
+      settings.themePreference !== 'dark' &&
+      settings.themePreference !== 'system') ||
     (settings.deviceName !== undefined && (typeof settings.deviceName !== 'string' || settings.deviceName.length > 100)) ||
     (settings.pollIntervalMs !== undefined &&
       (typeof settings.pollIntervalMs !== 'number' ||
@@ -785,6 +813,9 @@ ipcMain.handle('agent:save-config', (event, partial: unknown) => {
   const result = agentService.updateConfig(partial as Partial<AgentConfig>);
   if (result.success && settings.autoStartOnBoot !== undefined) {
     app.setLoginItemSettings({ openAtLogin: settings.autoStartOnBoot as boolean });
+  }
+  if (result.success && settings.themePreference !== undefined) {
+    nativeTheme.themeSource = settings.themePreference as 'light' | 'dark' | 'system';
   }
   return result;
 });
@@ -1093,20 +1124,26 @@ ipcMain.handle('window:open-external', async (event, url: unknown) => {
 
 ipcMain.on('window:minimize-to-tray', (event) => {
   assertTrustedIpcSender(event);
-  mainWindow?.hide();
+  mainWindow?.minimize();
 });
 
 ipcMain.on('window:quit-app', (event) => {
   assertTrustedIpcSender(event);
-  electronApp.isQuitting = true;
-  isQuitting = true;
-  shutdownBackgroundServices();
-  app.quit();
+  void gracefulShutdownAndQuit().finally(() => {
+    app.quit();
+  });
 });
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
   electronApp.isQuitting = true;
   isQuitting = true;
+  if (!hasCompletedGracefulShutdown) {
+    event.preventDefault();
+    void gracefulShutdownAndQuit().finally(() => {
+      app.quit();
+    });
+    return;
+  }
   shutdownBackgroundServices();
 });
 
@@ -1116,9 +1153,7 @@ app.on('will-quit', () => {
 });
 
 app.on('window-all-closed', () => {
-  if (!isQuitting && !electronApp.isQuitting && tray && !tray.isDestroyed()) {
-    return;
-  }
-  shutdownBackgroundServices();
-  app.quit();
+  void gracefulShutdownAndQuit().finally(() => {
+    app.quit();
+  });
 });

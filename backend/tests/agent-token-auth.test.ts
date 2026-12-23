@@ -232,6 +232,45 @@ test('Agent token rotation enforces shop-owner auth, cross-tenant isolation, ses
       body: JSON.stringify({ shopId: shopA, authToken: thirdToken, deviceName: 'COUNTER-PC02', agentId: agentA })
     });
     assert.equal(reconnectRes.status, 200);
+
+    // 11. Graceful app shutdown (/api/agent/offline) marks OFFLINE without revoking token
+    const offlineRes = await fetch(`${baseUrl}/api/agent/offline`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-agent-id': agentA,
+        'x-agent-token': thirdToken
+      },
+      body: JSON.stringify({ shopId: shopA })
+    });
+    assert.equal(offlineRes.status, 200);
+
+    const statusAfterClose = await fetch(`${baseUrl}/api/agent/active-status?shopId=${encodeURIComponent(shopA)}`, {
+      headers: { Cookie: cookieHeader }
+    });
+    assert.equal(statusAfterClose.status, 200);
+    const statusAfterCloseJson = (await statusAfterClose.json()) as any;
+    assert.equal(statusAfterCloseJson.status, 'OFFLINE');
+
+    // Reopening app with preserved token brings agent back ONLINE
+    const reopenHbRes = await fetch(`${baseUrl}/api/agent/heartbeat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-agent-id': agentA,
+        'x-agent-token': thirdToken
+      },
+      body: JSON.stringify({ shopId: shopA, printers: [] })
+    });
+    assert.equal(reopenHbRes.status, 200);
+
+    // 12. Desktop Agent main.ts terminates on Close (X) instead of hiding to tray
+    const mainTsSrc = fs.readFileSync(
+      path.resolve(process.cwd(), '../desktop-agent/src/main/main.ts'),
+      'utf8'
+    );
+    assert.doesNotMatch(mainTsSrc, /EasyToPrint Running in Background/);
+    assert.match(mainTsSrc, /gracefulShutdownAndQuit/);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     setTimeout(() => process.exit(process.exitCode ?? 0), 50);
