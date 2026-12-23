@@ -3395,11 +3395,8 @@ export async function pairPrintAgent(params: {
   const tokenHash = hashAgentToken(params.token);
 
   // 1. Validate token authorization before performing any state changes
-  const expectedDefaultToken = getDeterministicAgentToken(canonicalShopId);
-  const expectedParamToken = getDeterministicAgentToken(params.shopId);
   const isAuthorizedDefaultToken =
-    params.token === expectedDefaultToken ||
-    params.token === expectedParamToken ||
+    candidateShopIds.some((id) => params.token === getDeterministicAgentToken(id)) ||
     params.token === 'agt_tok_royal_cyber_counter_master_2026';
 
   let pgResult: { agentId: string; shopId: string; deviceName: string; handoverFrom?: string | null } | null = null;
@@ -3813,6 +3810,7 @@ export async function disconnectPrintAgent(params: {
         const findRes = await pool.query(
           `SELECT agent_id, shop_id FROM print_agent_devices
            WHERE (shop_id = ANY($1::text[]) OR shop_id = $2) AND is_revoked = false
+           ORDER BY updated_at DESC
            LIMIT 1`,
           [candidateShopIds, canonicalShopId]
         );
@@ -3820,9 +3818,19 @@ export async function disconnectPrintAgent(params: {
           targetAgentId = findRes.rows[0].agent_id;
           targetShopId = findRes.rows[0].shop_id;
         }
+
+        const revokeShopRes = await pool.query(
+          `UPDATE print_agent_devices
+           SET is_revoked = true, status = 'DISCONNECTED', revocation_reason = 'REMOTE_DISCONNECT', updated_at = NOW()
+           WHERE (shop_id = ANY($1::text[]) OR shop_id = $2) AND is_revoked = false`,
+          [candidateShopIds, canonicalShopId]
+        );
+        if ((revokeShopRes.rowCount || 0) > 0) {
+          pgSucceeded = true;
+        }
       }
 
-      if (targetAgentId) {
+      if (targetAgentId && !pgSucceeded) {
         await pool.query(
           `UPDATE print_agent_devices
            SET is_revoked = true, status = 'DISCONNECTED', revocation_reason = 'MANUAL_DISCONNECT', updated_at = NOW()
@@ -3839,11 +3847,29 @@ export async function disconnectPrintAgent(params: {
   // Update fallback vault
   try {
     const vault = readLocalAgentVault();
-    if (targetAgentId && vault.agentDevices?.[targetAgentId]) {
+    vault.agentDevices = vault.agentDevices || {};
+    let vaultUpdated = false;
+    if (targetAgentId && vault.agentDevices[targetAgentId]) {
       vault.agentDevices[targetAgentId].is_revoked = true;
       vault.agentDevices[targetAgentId].status = 'DISCONNECTED';
-      vault.agentDevices[targetAgentId].revocation_reason = 'MANUAL_DISCONNECT';
+      vault.agentDevices[targetAgentId].revocation_reason = params.shopId && !params.agentId ? 'REMOTE_DISCONNECT' : 'MANUAL_DISCONNECT';
       vault.agentDevices[targetAgentId].updated_at = new Date().toISOString();
+      vaultUpdated = true;
+    }
+    if (params.shopId) {
+      const candidateShopIds = await getCandidateShopIds(params.shopId).catch(() => [params.shopId!]);
+      for (const dev of Object.values(vault.agentDevices)) {
+        if ((dev.shop_id === params.shopId || candidateShopIds.includes(dev.shop_id)) && !dev.is_revoked) {
+          dev.is_revoked = true;
+          dev.status = 'DISCONNECTED';
+          dev.revocation_reason = 'REMOTE_DISCONNECT';
+          dev.updated_at = new Date().toISOString();
+          if (!targetAgentId) targetAgentId = dev.agent_id;
+          vaultUpdated = true;
+        }
+      }
+    }
+    if (vaultUpdated) {
       writeLocalAgentVault(vault);
     }
   } catch {}

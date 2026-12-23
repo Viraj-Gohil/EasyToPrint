@@ -183,6 +183,55 @@ test('Agent token rotation enforces shop-owner auth, cross-tenant isolation, ses
     });
     assert.equal(oldDeviceAfterHandover.valid, false);
     assert.equal(oldDeviceAfterHandover.code, 'SESSION_REPLACED');
+
+    // 9. Website-controlled remote disconnect revokes active device & rejects heartbeat/re-pair
+    const remoteDiscRes = await fetch(`${baseUrl}/api/agent/disconnect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookieHeader
+      },
+      body: JSON.stringify({ shopId: shopA })
+    });
+    assert.equal(remoteDiscRes.status, 200);
+
+    const postDiscHbRes = await fetch(`${baseUrl}/api/agent/heartbeat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-agent-id': pairedNew.agentId,
+        'x-agent-token': secondToken
+      },
+      body: JSON.stringify({ shopId: shopA, printers: [] })
+    });
+    assert.equal(postDiscHbRes.status, 403);
+    const postDiscHbJson = (await postDiscHbRes.json()) as any;
+    assert.equal(postDiscHbJson.code, 'REVOKED');
+
+    const postDiscPairRes = await fetch(`${baseUrl}/api/agent/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shopId: shopA, authToken: secondToken, deviceName: 'COUNTER-PC02' })
+    });
+    assert.equal(postDiscPairRes.status, 401);
+
+    // 10. Regenerating token after remote disconnect allows clean reconnection
+    const rot3Res = await fetch(`${baseUrl}/api/agent/${agentA}/rotate-token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookieHeader
+      },
+      body: JSON.stringify({ agentId: agentA, shopId: shopA, deviceName: 'COUNTER-PC02' })
+    });
+    assert.equal(rot3Res.status, 200);
+    const thirdToken = ((await rot3Res.json()) as any).newAuthToken;
+    const reconnectRes = await fetch(`${baseUrl}/api/agent/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shopId: shopA, authToken: thirdToken, deviceName: 'COUNTER-PC02', agentId: agentA })
+    });
+    assert.equal(reconnectRes.status, 200);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     setTimeout(() => process.exit(process.exitCode ?? 0), 50);

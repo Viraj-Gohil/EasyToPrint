@@ -24,6 +24,7 @@ import { StartupLoaderScreen } from './components/StartupLoaderScreen';
 import { OfflineBlockingScreen } from './components/OfflineBlockingScreen';
 import { filterPhysicalPrinters } from './utils/printerFilter';
 import { getDefaultAgentServerUrl } from '../shared/agentDomainConfig';
+import { useTheme } from './context/ThemeContext';
 import {
   Activity,
   CircleHelp,
@@ -121,6 +122,7 @@ const NAVIGATION: Array<{ id: AgentPage; label: string; icon: React.ReactNode }>
 ];
 
 export const App: React.FC = () => {
+  const { syncThemeFromConfig } = useTheme();
   const [activePage, setActivePage] = useState<AgentPage>('DASHBOARD');
   const [status, setStatus] = useState<AgentConnectionStatus>('CONNECTING');
   const [lastHeartbeat, setLastHeartbeat] = useState<string | null>(null);
@@ -188,10 +190,12 @@ export const App: React.FC = () => {
         try {
           const controller = new AbortController();
           const timer = window.setTimeout(() => controller.abort(), 4500);
-          const res = await fetch('/api/health', { cache: 'no-store', signal: controller.signal });
+          const healthUrl = `${getDefaultAgentServerUrl()}/api/health`;
+          const res = await fetch(healthUrl, { cache: 'no-store', signal: controller.signal });
           window.clearTimeout(timer);
           if (!active) return;
-          if (res.ok || res.status === 503) {
+          const contentType = res.headers.get('content-type') || '';
+          if ((res.ok || res.status === 503) && !contentType.includes('text/html')) {
             applyConnectivitySnapshot({
               ...INITIAL_CONNECTIVITY_SNAPSHOT,
               phase: 'DASHBOARD',
@@ -302,6 +306,9 @@ export const App: React.FC = () => {
         .then(([loadedConfig, loadedStatus, loadedMetrics, loadedPrinters, loadedJobs, loadedLogs, scanningState, loadedEntitlements]) => {
           if (!active) return;
           setConfig(loadedConfig);
+          if (loadedConfig.themePreference) {
+            syncThemeFromConfig(loadedConfig.themePreference);
+          }
           setStatus(loadedStatus.status);
           setLastHeartbeat(loadedStatus.lastHeartbeat);
           setMetrics(loadedMetrics);
@@ -555,7 +562,13 @@ export const App: React.FC = () => {
     return result;
   };
 
-  const configured = Boolean(config.agentId && config.hasStoredCredentials && status !== 'DISCONNECTED' && status !== 'REVOKED');
+  const configured = Boolean(
+    config.agentId &&
+      config.hasStoredCredentials &&
+      status !== 'DISCONNECTED' &&
+      status !== 'REVOKED' &&
+      status !== 'UNAUTHORIZED'
+  );
   const currentPage = PAGE_DETAILS[activePage];
 
   // =========================================================================
@@ -694,7 +707,7 @@ export const App: React.FC = () => {
           </div>
 
           {!isSidebarCollapsed && (
-            <div className="mt-4 pt-3 border-t border-[#E1E7E1] dark:border-slate-800 px-2 text-[11px] text-[#646B65] dark:text-slate-400 space-y-1">
+            <div className="mt-4 pt-3 border-t border-[var(--border-default)] px-2 text-[11px] text-[var(--text-secondary)] space-y-1">
               <div className="flex items-center gap-1.5 font-medium">
                 <Printer className="h-3.5 w-3.5 text-[#00B32D]" />
                 <span>
@@ -709,20 +722,20 @@ export const App: React.FC = () => {
         <main className="agent-main">
           {/* Page Heading Bar */}
           <div className="agent-page-heading flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <span className="w-10 h-10 rounded-lg flex items-center justify-center bg-[#E8F8EC] text-[#00B32D] dark:bg-emerald-950/40 dark:text-emerald-400 border border-[#BCEAC4] dark:border-emerald-800 shrink-0 shadow-xs">
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="w-10 h-10 rounded-lg flex items-center justify-center bg-[var(--color-primary-light)] text-[#00B32D] border border-[var(--color-primary-border)] shrink-0 shadow-xs">
                 {currentPage.icon}
               </span>
-              <div>
-                <h1 className="text-base font-bold text-[#111111] dark:text-white tracking-tight">
+              <div className="min-w-0">
+                <h1 className="text-base font-bold text-[var(--text-primary)] tracking-tight">
                   {currentPage.title}
                 </h1>
-                <p className="text-xs text-[#646B65] dark:text-slate-400 mt-0.5">{currentPage.description}</p>
+                <p className="text-xs text-[var(--text-secondary)] mt-0.5">{currentPage.description}</p>
               </div>
             </div>
 
             {activePage === 'DEVICE_PREFERENCES' && (
-              <span className="text-xs font-mono font-semibold px-2.5 py-1 rounded-lg bg-[#F0F4F1] text-[#646B65] dark:bg-slate-800 dark:text-slate-300 border border-[#E1E7E1] dark:border-slate-700 self-start sm:self-auto shadow-xs">
+              <span className="text-xs font-mono font-semibold px-2.5 py-1 rounded-lg bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-default)] self-start sm:self-auto shadow-xs truncate max-w-full">
                 {config.deviceName || config.agentId || 'Terminal'}
               </span>
             )}
@@ -732,16 +745,16 @@ export const App: React.FC = () => {
           {initializationError && (
             <div
               role="alert"
-              className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-[#FECACA] bg-[#FEF2F2] dark:border-red-800 dark:bg-red-950/40 px-4 py-3 text-xs text-[#991B1B] dark:text-red-300 animate-fade-in shadow-xs"
+              className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-[var(--status-error-border)] bg-[var(--status-error-bg)] px-4 py-3 text-xs text-[var(--status-error-text)] animate-fade-in shadow-xs"
             >
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-[#DC2626]" />
-                <span className="font-medium">{initializationError}</span>
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--status-error)]" />
+                <span className="font-medium break-words">{initializationError}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setInitializationError(null)}
-                className="text-[#991B1B] dark:text-red-400 hover:text-[#7F1D1D] dark:hover:text-red-200 cursor-pointer"
+                className="text-[var(--status-error-text)] hover:opacity-80 cursor-pointer shrink-0"
                 title="Dismiss error banner"
               >
                 <X className="w-4 h-4" />

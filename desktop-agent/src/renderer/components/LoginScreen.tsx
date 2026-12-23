@@ -48,10 +48,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     if (lower.includes('fetch failed') || lower.includes('network') || lower.includes('enotfound') || lower.includes('econnrefused')) {
       return 'Network unavailable. Please check your internet connection and try again.';
     }
-    if (lower.includes('502') || lower.includes('503') || lower.includes('504') || lower.includes('530') || lower.includes('temporarily unavailable')) {
+    if (lower.includes('500') || lower.includes('502') || lower.includes('503') || lower.includes('504') || lower.includes('530') || lower.includes('temporarily unavailable') || lower.includes('database') || lower.includes('storage')) {
       return 'EasyToPrint server is temporarily unreachable. Please try again shortly.';
     }
-    if (lower.includes('invalid') || lower.includes('unauthorized') || lower.includes('401') || lower.includes('403') || lower.includes('credentials') || lower.includes('token')) {
+    if (lower.includes('invalid') || lower.includes('unauthorized') || lower.includes('revoked') || lower.includes('401') || lower.includes('403') || lower.includes('credentials') || lower.includes('token')) {
       return 'Invalid Shop ID or Authentication Token. Please check your shop credentials.';
     }
     if (lower.includes('shop not found') || lower.includes('shop id')) {

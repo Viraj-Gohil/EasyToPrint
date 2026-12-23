@@ -351,12 +351,12 @@ export class PrintAgentService {
     if (this.pollingTimer) clearTimeout(this.pollingTimer);
     if (this.printerScanTimer) clearInterval(this.printerScanTimer);
 
-    // Heartbeat loop (every 10s)
+    // Heartbeat loop (every 4s so remote website disconnect logs out within 5 seconds)
     this.heartbeatTimer = setInterval(() => {
       if (this.backgroundLoopsActive) {
         void this.triggerHeartbeat();
       }
-    }, 10000);
+    }, 4000);
     if (this.heartbeatTimer.unref) this.heartbeatTimer.unref();
 
     // Automatic background printer hardware status refresh (every 20s)
@@ -442,6 +442,9 @@ export class PrintAgentService {
     const shouldResumeQueue = this.currentStatus !== 'ONLINE';
     try {
       const config = localVault.getConfig();
+      if (!config.authToken || !config.hasStoredCredentials || !config.agentId) {
+        return { success: false, status: 'DISCONNECTED' };
+      }
       let metricsPayload: any;
       if (config.agentId && config.shopId) {
         try {
@@ -490,10 +493,10 @@ export class PrintAgentService {
       }
 
       if (res.authInvalid) {
-        this.revocationReason = res.error || 'Shop token was rejected or revoked by the server.';
-        this.setStatus('UNAUTHORIZED');
-        logger.error('AUTH', `Heartbeat unauthorized (HTTP ${res.httpStatus || 401}): ${this.revocationReason}`);
-        return { success: false, status: 'UNAUTHORIZED' };
+        const reason = res.error || 'Agent session was disconnected or revoked by the shop dashboard.';
+        logger.error('AUTH', `Heartbeat unauthorized (HTTP ${res.httpStatus || 401}): ${reason}`);
+        await this.handleSessionReplaced(reason);
+        return { success: false, status: 'REVOKED' };
       }
 
       this.setStatus('ERROR');
@@ -530,10 +533,10 @@ export class PrintAgentService {
           return { success: false, newJobsCount: 0, error: res.error };
         }
         if (res.authInvalid) {
-          this.revocationReason = res.error || 'Shop token was rejected or revoked by the server.';
-          this.setStatus('UNAUTHORIZED');
-          logger.error('AUTH', `Job poll unauthorized (HTTP ${res.httpStatus || 401}): ${this.revocationReason}`);
-          return { success: false, newJobsCount: 0, error: this.revocationReason };
+          const reason = res.error || 'Agent session was disconnected or revoked by the shop dashboard.';
+          logger.error('AUTH', `Job poll unauthorized (HTTP ${res.httpStatus || 401}): ${reason}`);
+          await this.handleSessionReplaced(reason);
+          return { success: false, newJobsCount: 0, error: reason };
         }
         logger.warn('NETWORK', `Could not fetch the print queue: ${res.error || 'backend request failed'}`);
         if (this.isTransportNetworkError(res.error) && this.onNetworkFailureListener) {
