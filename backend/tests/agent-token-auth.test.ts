@@ -264,7 +264,38 @@ test('Agent token rotation enforces shop-owner auth, cross-tenant isolation, ses
     });
     assert.equal(reopenHbRes.status, 200);
 
-    // 12. Desktop Agent main.ts terminates on Close (X) instead of hiding to tray
+    // 12. Pairing with leading/trailing whitespace trims cleanly & active-status reflects DISCONNECTED after remote disconnect
+    const trimmedPairRes = await fetch(`${baseUrl}/api/agent/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shopId: `  ${shopA}  `, authToken: `  ${thirdToken}  `, deviceName: 'DESKTOP-SYNC-PC', agentId: agentA })
+    });
+    assert.equal(trimmedPairRes.status, 200);
+
+    const discSyncRes = await fetch(`${baseUrl}/api/agent/disconnect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({ shopId: shopA })
+    });
+    assert.equal(discSyncRes.status, 200);
+
+    const statusAfterDisc = await fetch(`${baseUrl}/api/agent/active-status?shopId=${encodeURIComponent(shopA)}`, {
+      headers: { Cookie: cookieHeader }
+    });
+    assert.equal(statusAfterDisc.status, 200);
+    const statusAfterDiscJson = (await statusAfterDisc.json()) as any;
+    assert.equal(statusAfterDiscJson.connected, false);
+    assert.equal(statusAfterDiscJson.printersCount, 0);
+
+    // 13. ShopPrintAgent.tsx uses synchronized displayDeviceName in both banner and Device Host card
+    const shopAgentSrc = fs.readFileSync(
+      path.resolve(process.cwd(), '../frontend/src/components/shop/ShopPrintAgent.tsx'),
+      'utf8'
+    );
+    assert.match(shopAgentSrc, /const displayDeviceName = activeDeviceInfo\?\.deviceName \|\| lastKnownDeviceName \|\| shopAgent\.deviceName;/);
+    assert.match(shopAgentSrc, /<strong>Device Host:<\/strong> \{displayDeviceName\}/);
+
+    // 14. Desktop Agent main.ts terminates on Close (X) instead of hiding to tray
     const mainTsSrc = fs.readFileSync(
       path.resolve(process.cwd(), '../desktop-agent/src/main/main.ts'),
       'utf8'

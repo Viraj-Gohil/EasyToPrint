@@ -9246,11 +9246,18 @@ app.get('/api/agent/releases/latest', createRateLimiter(60, 60_000, { bucketKey:
 
 // Agent Pairing / Setup Endpoint
 app.post('/api/agent/pair', createRateLimiter(20, 60_000, { bucketKey: 'agent-pair' }), async (req: Request, res: Response) => {
-  const { shopId, authToken, deviceName, agentId } = req.body;
+  const rawShopId = req.body?.shopId;
+  const rawAuthToken = req.body?.authToken;
+  const deviceName = req.body?.deviceName;
+  const agentId = req.body?.agentId;
+
+  const shopId = typeof rawShopId === 'string' ? rawShopId.trim() : '';
+  const authToken = typeof rawAuthToken === 'string' ? rawAuthToken.trim() : '';
+
   if (
-    typeof shopId !== 'string' ||
+    !shopId ||
     !/^[a-zA-Z0-9_-]{1,128}$/.test(shopId) ||
-    typeof authToken !== 'string' ||
+    !authToken ||
     authToken.length < 10 ||
     authToken.length > 512
   ) {

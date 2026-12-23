@@ -80,6 +80,7 @@ export const ShopPrintAgent: React.FC = () => {
     lastSeen: string | null;
     connectedAt: string | null;
   } | null>(null);
+  const [lastKnownDeviceName, setLastKnownDeviceName] = useState<string | null>(null);
 
   // Request sequence ref to prevent stale async API responses from overwriting newer states
   const requestSeqRef = React.useRef(0);
@@ -121,11 +122,13 @@ export const ShopPrintAgent: React.FC = () => {
       }
 
       if (data.connected && data.status === 'ONLINE') {
+        const resolvedName = data.deviceName || 'Counter PC';
         setConnectionStatus('ONLINE');
         setLastHeartbeat(data.lastSeen ? new Date(data.lastSeen).toLocaleString() : 'Connected');
         setConnectedPrinters(data.printersCount || 0);
+        setLastKnownDeviceName(resolvedName);
         setActiveDeviceInfo({
-          deviceName: data.deviceName || 'Counter PC',
+          deviceName: resolvedName,
           lastSeen: data.lastSeen,
           connectedAt: data.connectedAt
         });
@@ -133,6 +136,11 @@ export const ShopPrintAgent: React.FC = () => {
         setConnectionStatus('OFFLINE');
         setLastHeartbeat(data.lastSeen ? `Last seen: ${new Date(data.lastSeen).toLocaleString()}` : 'Disconnected');
         setConnectedPrinters(0);
+        if (data.deviceName && data.status !== 'DISCONNECTED') {
+          setLastKnownDeviceName(data.deviceName);
+        } else if (data.status === 'DISCONNECTED') {
+          setLastKnownDeviceName(null);
+        }
         setActiveDeviceInfo(null);
       }
       setConnectionError(null);
@@ -181,12 +189,14 @@ export const ShopPrintAgent: React.FC = () => {
     void fetchInitial();
     const timer = window.setInterval(() => {
       void refreshStatus();
-    }, 10000);
+    }, 5000);
 
     return () => {
       window.clearInterval(timer);
     };
   }, [shopAgent.id, shopAgent.shopId]);
+
+  const displayDeviceName = activeDeviceInfo?.deviceName || lastKnownDeviceName || shopAgent.deviceName;
 
   const copyTextSafely = async (text: string): Promise<boolean> => {
     if (!text) return false;
@@ -393,7 +403,7 @@ export const ShopPrintAgent: React.FC = () => {
               <div className="flex items-center gap-4 text-xs text-slate-600 flex-wrap pt-0.5">
                 <span className="flex items-center gap-1 font-mono">
                   <Laptop className="w-3.5 h-3.5 text-slate-400" />
-                  <strong>Device Host:</strong> {activeDeviceInfo?.deviceName || shopAgent.deviceName}
+                  <strong>Device Host:</strong> {displayDeviceName}
                 </span>
                 <span className="flex items-center gap-1">
                   <Clock className="w-3.5 h-3.5 text-slate-400" />
@@ -520,12 +530,12 @@ export const ShopPrintAgent: React.FC = () => {
             <HardDrive className="w-3.5 h-3.5 text-slate-400" />
           </div>
           <div className="flex items-center justify-between mt-1">
-            <p className="text-sm font-bold text-slate-900 truncate font-mono" title={shopAgent.deviceName}>
-              {shopAgent.deviceName}
+            <p className="text-sm font-bold text-slate-900 truncate font-mono" title={displayDeviceName}>
+              {displayDeviceName}
             </p>
             <button
               type="button"
-              onClick={() => void handleCopyText(shopAgent.deviceName, 'Device Host')}
+              onClick={() => void handleCopyText(displayDeviceName, 'Device Host')}
               className="p-1 hover:bg-slate-100 rounded text-slate-400 hover:text-slate-600 transition-colors ml-1 shrink-0 cursor-pointer"
               title="Copy Device Hostname"
             >

@@ -3932,8 +3932,8 @@ export async function getActivePrintAgentForShop(shopId: string): Promise<{
       const res = await pool.query(
         `SELECT agent_id, device_name, status, last_seen, created_at, updated_at, is_revoked,
                 COALESCE(
-                  NULLIF((SELECT COUNT(*)::int FROM public.printers p WHERE (p.shop_id::text = ANY($1::text[]) OR p.shop_id::text = $2)), 0),
-                  CASE WHEN jsonb_typeof(printers) = 'array' THEN jsonb_array_length(printers) ELSE 0 END,
+                  CASE WHEN jsonb_typeof(printers) = 'array' AND jsonb_array_length(printers) > 0 THEN jsonb_array_length(printers) ELSE NULL END,
+                  (SELECT COUNT(*)::int FROM public.printers p WHERE (p.shop_id::text = ANY($1::text[]) OR p.shop_id::text = $2) AND COALESCE(p.is_registered, true) = true),
                   0
                 ) AS printer_count
          FROM print_agent_devices
@@ -3975,12 +3975,20 @@ export async function getActivePrintAgentForShop(shopId: string): Promise<{
           evaluatedAt: nowIso
         };
       }
+
+      // Supabase is authoritative: when 0 non-revoked rows exist, do NOT fall back to stale local vault
+      return {
+        connected: false,
+        status: 'DISCONNECTED',
+        printersCount: 0,
+        evaluatedAt: nowIso
+      };
     } catch (err) {
       console.warn('[getActivePrintAgentForShop] PostgreSQL notice:', err);
     }
   }
 
-  // Fallback to local vault
+  // Fallback to local vault (only when PG is not configured or unavailable)
   try {
     const vault = readLocalAgentVault();
     let bestDev: LocalAgentDeviceRecord | null = null;
@@ -4000,8 +4008,8 @@ export async function getActivePrintAgentForShop(shopId: string): Promise<{
     if (bestDev) {
       const lastSeenMs = bestDev.last_seen ? new Date(bestDev.last_seen).getTime() : 0;
       const heartbeatAgeMs = bestDev.last_seen ? Math.max(0, Date.now() - lastSeenMs) : null;
-      const isOnline = !bestDev.is_revoked && bestDev.status === 'ONLINE' && heartbeatAgeMs !== null && heartbeatAgeMs <= 60_000;
-      const printerCount = Array.isArray(bestDev.printers) ? bestDev.printers.length : 0;
+      const isOnline = !bestDev.is_revoked && bestDev.status === 'ONLINE' && heartbeatAgeMs !== null && heartbeatAgeMs <= 15_000;
+      const printerCount = isOnline && Array.isArray(bestDev.printers) ? bestDev.printers.length : 0;
 
       return {
         connected: isOnline,
