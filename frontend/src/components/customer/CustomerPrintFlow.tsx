@@ -2602,9 +2602,16 @@ export const CustomerPrintFlow: React.FC<CustomerPrintFlowProps> = ({ shopSlug }
                 <h2 className="text-base font-medium text-[#111111]">
                   {uploadingQueue.length > 0 ? 'Preparing documents...' : 'Click or Drag to Upload'}
                 </h2>
-                <p className="text-xs font-normal text-[#646B65] mt-0.5 mb-5">
+                <p className="text-xs font-normal text-[#646B65] mt-0.5 mb-4">
                   Supported formats: PDF, JPG and PNG · Up to 50 MB each
                 </p>
+
+                <div className="mb-5 mx-auto max-w-md rounded-xl bg-[#F7F8F7] border border-[#E1E7E1] px-3.5 py-2.5 text-[11.5px] text-[#646B65] flex items-center justify-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-[#00B32D] shrink-0" />
+                  <span>
+                    <strong className="text-[#111111]">24-Hour Privacy Guarantee:</strong> Files are encrypted, deleted immediately after printing, and never stored beyond 24 hours.
+                  </span>
+                </div>
 
                 <div className="flex items-center justify-center">
                   {(() => {

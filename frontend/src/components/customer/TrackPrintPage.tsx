@@ -294,6 +294,27 @@ export const TrackPrintPage: React.FC<TrackPrintPageProps> = ({ initialJobId = '
               </div>
             </div>
 
+            {/* Document Expiry & Privacy Deletion Status */}
+            <div className="p-3.5 rounded-xl bg-[#E8F8EC]/60 border border-[#BCEAC4] text-xs text-[#111111] flex items-start gap-2.5">
+              <Check className="w-4 h-4 text-[#00B32D] shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="font-semibold">
+                  {trackingResult.printStatus === 'COMPLETED' || trackingResult.printStatus === 'PRINTED'
+                    ? 'Document Permanently Deleted'
+                    : trackingResult.printStatus === 'AWAITING_RECONCILIATION'
+                    ? 'Document Expired & Deleted (24h Limit) — Marked for Reconciliation'
+                    : 'Protected Temporary Storage (24-Hour Max Retention)'}
+                </p>
+                <p className="text-[11px] text-[#646B65]">
+                  {trackingResult.printStatus === 'COMPLETED' || trackingResult.printStatus === 'PRINTED'
+                    ? 'Your uploaded document was permanently deleted from cloud storage immediately after printing.'
+                    : trackingResult.createdAt
+                    ? `Auto-deletes immediately after printing or by ${new Date(new Date(trackingResult.createdAt).getTime() + 24 * 60 * 60 * 1000).toLocaleString()} (24h max).`
+                    : 'Documents are automatically deleted immediately after printing and never retained beyond 24 hours.'}
+                </p>
+              </div>
+            </div>
+
             {/* Status Timeline */}
             <div className="space-y-3 pt-3">
               <h3 className="text-[11px] font-medium uppercase tracking-wider text-[#646B65]">

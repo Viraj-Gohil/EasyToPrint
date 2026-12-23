@@ -6,8 +6,8 @@
   "description": "EasyToPrint Web Frontend (React + Vite) for Cloudflare Pages",
   "scripts": {
     "dev": "vite --port 5173",
-    "build": "NODE_ENV=production vite build && tsx scripts/prerender-seo-routes.ts",
-    "build:vite": "NODE_ENV=production vite build",
+    "build": "cross-env NODE_ENV=production vite build && tsx scripts/prerender-seo-routes.ts",
+    "build:vite": "cross-env NODE_ENV=production vite build",
     "preview": "vite preview --port 4173",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
@@ -30,6 +30,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.1",
+    "cross-env": "^7.0.3",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
