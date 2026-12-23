@@ -251,7 +251,7 @@ export const JobStatusBadge: React.FC<{ status: JobPrintStatus; className?: stri
         <span
           className={cn(
             'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium',
-            'bg-[#F1F5F9] text-[#475569] border border-[#E2E8F0]',
+            'bg-[#F1F5F9] text-[#475569] border border-[#E2E8F0] dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
             className
           )}
         >

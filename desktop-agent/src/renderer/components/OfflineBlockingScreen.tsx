@@ -15,6 +15,7 @@ export const OfflineBlockingScreen: React.FC<OfflineBlockingScreenProps> = ({
 }) => {
   const isChecking = snapshot.isChecking;
   const isRuntimeDisconnect = snapshot.runtimeDisconnected;
+  const isBackendUnavailable = snapshot.internetVerified && !snapshot.backendVerified;
 
   return (
     <div
@@ -23,10 +24,10 @@ export const OfflineBlockingScreen: React.FC<OfflineBlockingScreenProps> = ({
       aria-labelledby="offline-blocking-title"
       aria-describedby="offline-blocking-desc"
       data-testid="offline-blocking-screen"
-      className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#FFFFFF] text-[#111111] px-6 select-none"
+      className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[var(--bg-app)] text-[var(--text-primary)] px-6 select-none"
       style={{
         backgroundImage:
-          'radial-gradient(circle at 50% 34%, rgba(254, 242, 242, 0.72) 0%, rgba(255, 255, 255, 1) 56%)'
+          'radial-gradient(circle at 50% 34%, rgba(220, 38, 38, 0.1) 0%, transparent 56%)'
       }}
     >
       <div className="w-full max-w-[440px] flex flex-col items-center text-center">
@@ -37,14 +38,14 @@ export const OfflineBlockingScreen: React.FC<OfflineBlockingScreenProps> = ({
             alt="EasyToPrint Agent"
             className="w-7 h-7 rounded-lg object-contain shrink-0"
           />
-          <span className="text-[15px] font-extrabold tracking-[-0.02em] text-[#111111]">
+          <span className="text-[15px] font-extrabold tracking-[-0.02em] text-[var(--text-primary)]">
             Easy<span className="text-[#00B32D]">To</span>Print
           </span>
         </div>
 
         {/* Network Disconnected Emblem */}
-        <div className="mb-5 w-20 h-20 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] flex items-center justify-center shadow-[0_8px_24px_rgba(220,38,38,0.08)]">
-          <WifiOff className="w-9 h-9 text-[#DC2626] stroke-[2]" aria-hidden="true" />
+        <div className="mb-5 w-20 h-20 rounded-2xl bg-[var(--status-error-bg)] border border-[var(--status-error-border)] flex items-center justify-center shadow-[0_8px_24px_rgba(220,38,38,0.12)]">
+          <WifiOff className="w-9 h-9 text-[var(--status-error)] stroke-[2]" aria-hidden="true" />
         </div>
 
         {/* Explicit Connection Status Indicator (Icon + Semantic Color + Text) */}
@@ -60,7 +61,9 @@ export const OfflineBlockingScreen: React.FC<OfflineBlockingScreenProps> = ({
                 aria-hidden="true"
                 className="w-2 h-2 rounded-full bg-[#DC2626] shrink-0"
               />
-              <span className="text-[#B91C1C]">Connection Offline</span>
+              <span className="text-[var(--status-error-text)]">
+                {isBackendUnavailable ? 'Server Unreachable' : 'Connection Offline'}
+              </span>
             </>
           )}
         </div>
@@ -68,22 +71,25 @@ export const OfflineBlockingScreen: React.FC<OfflineBlockingScreenProps> = ({
         {/* Required Title & Description */}
         <h1
           id="offline-blocking-title"
-          className="text-[24px] font-extrabold tracking-[-0.025em] text-[#111111] m-0"
+          className="text-[24px] font-extrabold tracking-[-0.025em] text-[var(--text-primary)] m-0"
           style={{ textWrap: 'balance' }}
         >
-          No Internet Connection
+          {isBackendUnavailable ? 'EasyToPrint Server Unavailable' : 'No Internet Connection'}
         </h1>
 
         <p
           id="offline-blocking-desc"
-          className="mt-3 text-[14px] leading-relaxed text-[#525B54] max-w-[390px]"
+          className="mt-3 text-[14px] leading-relaxed text-[var(--text-secondary)] max-w-[390px]"
         >
-          EasyToPrint needs an active internet connection to start. Please connect your device to the internet and try again.
+          {isBackendUnavailable
+            ? snapshot.errorMessage ||
+              'Your internet connection is active, but EasyToPrint servers are currently unreachable. Please try again shortly.'
+            : 'EasyToPrint needs an active internet connection to start. Please connect your device to the internet and try again.'}
         </p>
 
         {/* Runtime Disconnect Reassurance (Queued jobs & local state preserved) */}
         {isRuntimeDisconnect && (
-          <p className="mt-3 text-[12.5px] leading-relaxed text-[#525B54] bg-[#F7FBF8] border border-[#E1E7E1] rounded-xl px-4 py-2.5">
+          <p className="mt-3 text-[12.5px] leading-relaxed text-[var(--text-secondary)] bg-[var(--bg-card)] border border-[var(--border-default)] rounded-xl px-4 py-2.5">
             Cloud print synchronization is temporarily paused. Your queued print jobs and local settings are safely preserved and will resume automatically once internet is restored.
           </p>
         )}
@@ -109,15 +115,17 @@ export const OfflineBlockingScreen: React.FC<OfflineBlockingScreenProps> = ({
             )}
           </button>
 
-          <p className="text-[12px] text-[#646B65]">
-            Monitoring automatically · Reconnects as soon as internet returns
+          <p className="text-[12px] text-[var(--text-muted)]">
+            {isBackendUnavailable
+              ? 'Monitoring automatically · Reconnects as soon as the server is reachable'
+              : 'Monitoring automatically · Reconnects as soon as internet returns'}
           </p>
 
           {onQuit && (
             <button
               type="button"
               onClick={onQuit}
-              className="mt-1 text-[12px] font-medium text-[#646B65] hover:text-[#111111] underline underline-offset-4 transition-colors"
+              className="mt-1 text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] underline underline-offset-4 transition-colors"
             >
               Close EasyToPrint Agent
             </button>

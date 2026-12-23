@@ -27,7 +27,7 @@ export const Header: React.FC<HeaderProps> = ({
   const { theme, resolvedTheme, setTheme } = useTheme();
 
   return (
-    <header className="agent-topbar px-6 py-3 flex items-center justify-between border-b border-[#E1E7E1] dark:border-slate-800 bg-white dark:bg-[#131D33] transition-colors">
+    <header className="agent-topbar px-6 py-3 flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-topbar)] transition-colors">
       {/* Brand & Terminal Meta */}
       <div className="flex items-center gap-3 min-w-0">
         <img
@@ -38,29 +38,32 @@ export const Header: React.FC<HeaderProps> = ({
 
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <span className="text-[14px] font-extrabold text-[#080808] dark:text-white tracking-tight">
-              Easy<span className="text-[#00B52D]">To</span>Print <span className="font-semibold text-[#00B52D] dark:text-emerald-400">Agent</span>
+            <span className="text-[14px] font-extrabold text-[var(--text-primary)] tracking-tight">
+              Easy<span className="text-[#00B32D]">To</span>Print <span className="font-semibold text-[#00B32D]">Agent</span>
             </span>
-            <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-[#F0F4F1] dark:bg-slate-800 text-[#646B65] dark:text-slate-400 border border-[#E1E7E1] dark:border-slate-700">
+            <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border-default)]">
               v{packageMetadata.version}
             </span>
           </div>
 
-          <div className="flex items-center gap-2 text-[11.5px] text-[#646B65] dark:text-slate-400 mt-0.5 min-w-0">
-            <span className="inline-flex items-center gap-1 font-medium text-[#111111] dark:text-slate-300 truncate">
-              <Store className="w-3 h-3 text-[#848D86] shrink-0" />
-              {config.shopDetails?.shopName || config.shopSlug || config.shopId || 'Unlinked Shop'}
+          <div className="flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)] mt-0.5 min-w-0">
+            <span
+              className="inline-flex items-center gap-1 font-medium text-[var(--text-primary)] truncate max-w-[200px]"
+              title={config.shopDetails?.shopName || config.shopSlug || config.shopId || 'Unlinked Shop'}
+            >
+              <Store className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+              <span className="truncate">{config.shopDetails?.shopName || config.shopSlug || config.shopId || 'Unlinked Shop'}</span>
             </span>
-            <span className="text-[#E1E7E1] dark:text-slate-700">•</span>
-            <span className="inline-flex items-center gap-1 font-mono text-[#646B65] dark:text-slate-400 truncate">
-              <Laptop className="w-3 h-3 text-[#848D86] shrink-0" />
-              {config.deviceName || 'Desktop PC'}
+            <span className="text-[var(--border-strong)]">•</span>
+            <span className="inline-flex items-center gap-1 font-mono text-[var(--text-secondary)] truncate">
+              <Laptop className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+              <span className="truncate">{config.deviceName || 'Desktop PC'}</span>
             </span>
             {lastHeartbeat && (
               <>
-                <span className="hidden sm:inline text-[#E1E7E1] dark:text-slate-700">•</span>
+                <span className="hidden sm:inline text-[var(--border-strong)]">•</span>
                 <span
-                  className="hidden sm:inline text-[11px] text-[#848D86] dark:text-slate-500"
+                  className="hidden sm:inline text-[11px] text-[var(--text-muted)]"
                   title={`Last successful heartbeat: ${new Date(lastHeartbeat).toLocaleString()}`}
                 >
                   Heartbeat {new Date(lastHeartbeat).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
@@ -83,8 +86,8 @@ export const Header: React.FC<HeaderProps> = ({
           className="secondary-button !min-h-[32px] !py-1 !px-2.5 text-xs font-semibold"
           title="Force poll cloud queue immediately"
         >
-          <RefreshCw className={`w-3.5 h-3.5 text-[#00B32D] dark:text-emerald-400 ${isPolling ? 'animate-spin' : ''}`} />
-          <span className="hidden md:inline font-medium text-[#111111] dark:text-slate-200">
+          <RefreshCw className={`w-3.5 h-3.5 text-[#00B32D] ${isPolling ? 'animate-spin' : ''}`} />
+          <span className="hidden md:inline font-medium text-[var(--text-primary)]">
             {isPolling ? 'Checking...' : 'Check Jobs'}
           </span>
         </button>
@@ -93,15 +96,15 @@ export const Header: React.FC<HeaderProps> = ({
         <div
           role="group"
           aria-label="Appearance Mode"
-          className="flex items-center p-0.5 rounded-lg border border-[#E1E7E1] dark:border-slate-800 bg-[#F0F4F1] dark:bg-slate-900"
+          className="flex items-center p-0.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]"
         >
           <button
             type="button"
             onClick={() => setTheme('light')}
             className={`p-1 rounded-md transition-colors ${
               theme === 'light'
-                ? 'bg-white text-amber-500 shadow-xs'
-                : 'text-[#848D86] hover:text-[#111111] dark:hover:text-white'
+                ? 'bg-[var(--bg-card)] text-amber-500 shadow-xs'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
             title="Light Theme"
             aria-pressed={theme === 'light'}
@@ -115,8 +118,8 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={() => setTheme('dark')}
             className={`p-1 rounded-md transition-colors ${
               theme === 'dark'
-                ? 'bg-[#131D33] text-emerald-400 shadow-xs'
-                : 'text-[#848D86] hover:text-[#111111] dark:hover:text-white'
+                ? 'bg-[var(--bg-card)] text-[#00CC36] shadow-xs'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
             title="Dark Theme"
             aria-pressed={theme === 'dark'}
@@ -130,8 +133,8 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={() => setTheme('system')}
             className={`p-1 rounded-md transition-colors ${
               theme === 'system'
-                ? 'bg-white dark:bg-[#131D33] text-[#00B32D] shadow-xs'
-                : 'text-[#848D86] hover:text-[#111111] dark:hover:text-white'
+                ? 'bg-[var(--bg-card)] text-[#00B32D] shadow-xs'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
             title={`System Theme (${resolvedTheme === 'dark' ? 'Dark OS' : 'Light OS'})`}
             aria-pressed={theme === 'system'}
@@ -145,7 +148,7 @@ export const Header: React.FC<HeaderProps> = ({
         <button
           type="button"
           onClick={onOpenSettings}
-          className="p-1.5 rounded-lg border border-[#E1E7E1] dark:border-slate-800 bg-white dark:bg-[#131D33] text-[#646B65] hover:text-[#111111] dark:text-slate-400 dark:hover:text-white hover:bg-[#E8F8EC] dark:hover:bg-slate-800 transition-colors"
+          className="p-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
           title="Agent Setup & Connection"
           aria-label="Agent Setup & Connection"
         >
@@ -156,7 +159,7 @@ export const Header: React.FC<HeaderProps> = ({
         <button
           type="button"
           onClick={onMinimizeToTray}
-          className="p-1.5 rounded-lg text-[#848D86] hover:text-[#111111] dark:hover:text-white hover:bg-[#E8F8EC] dark:hover:bg-slate-800 transition-colors"
+          className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
           title="Minimize to System Tray"
           aria-label="Minimize to System Tray"
         >

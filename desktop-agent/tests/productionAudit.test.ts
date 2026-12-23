@@ -58,7 +58,7 @@ test('agentDomainConfig normalizes production domains and rejects invalid scheme
   assert.equal(normalizeAgentServerUrl(''), OFFICIAL_AGENT_SERVER_URL);
   assert.equal(normalizeAgentServerUrl('https://easytoprint.app/api/'), 'https://api.easytoprint.app');
   assert.equal(normalizeAgentServerUrl('printflow.devpixel.space'), 'https://api.easytoprint.app');
-  assert.equal(normalizeAgentServerUrl('easytoprint.devpixel.space'), 'https://easytoprint.devpixel.space');
+  assert.equal(normalizeAgentServerUrl('easytoprint.devpixel.space'), 'https://api.easytoprint.app');
   assert.equal(normalizeAgentServerUrl('http://localhost:3001/api'), 'http://localhost:3001');
   assert.equal(normalizeAgentServerUrl('javascript:alert(1)'), OFFICIAL_AGENT_SERVER_URL);
   assert.equal(normalizeAgentServerUrl('file:///C:/Windows/System32'), OFFICIAL_AGENT_SERVER_URL);
@@ -678,4 +678,38 @@ test('multiPrinterQueueStore preserves UNKNOWN status and blocks stale out-of-or
   };
 
   assert.equal(isNewerJobState(newerJob, olderStaleJob), false);
+});
+
+test('ConnectivityService distinguishes internet failure from backend unavailability and upgrades legacy server URLs', async () => {
+  const { ConnectivityService } = await import('../src/main/network/ConnectivityService.js');
+
+  let backendHealthy = false;
+  const service = new ConnectivityService({
+    getBackendBaseUrl: () => 'https://easytoprint.devpixel.space',
+    onlineMonitorIntervalMs: 60_000,
+    offlineRetryIntervalMs: 60_000,
+    internetProbe: async () => ({ ok: true, statusCode: 204 }),
+    backendProbe: async (healthUrl) => {
+      assert.equal(healthUrl, 'https://api.easytoprint.app/api/health');
+      return backendHealthy
+        ? { ok: true, statusCode: 200 }
+        : { ok: false, errorCode: 'BACKEND_UNREACHABLE', errorMessage: 'Server returned status 502.' };
+    }
+  });
+
+  const unavailableSnap = await service.startStartupSequence();
+  assert.equal(unavailableSnap.phase, 'OFFLINE_BLOCKING_SCREEN');
+  assert.equal(unavailableSnap.internetVerified, true);
+  assert.equal(unavailableSnap.backendVerified, false);
+  assert.equal(unavailableSnap.errorCode, 'BACKEND_UNREACHABLE');
+  assert.equal(unavailableSnap.statusMessage, 'EasyToPrint server unavailable');
+
+  backendHealthy = true;
+  const recoveredSnap = await service.verifyConnectivity('network_event');
+  service.stop();
+
+  assert.equal(recoveredSnap.phase, 'DASHBOARD');
+  assert.equal(recoveredSnap.isOnline, true);
+  assert.equal(recoveredSnap.internetVerified, true);
+  assert.equal(recoveredSnap.backendVerified, true);
 });

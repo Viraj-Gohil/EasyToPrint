@@ -47,12 +47,12 @@ export const StartupLoaderScreen: React.FC<StartupLoaderScreenProps> = ({
       aria-live="polite"
       aria-busy={!isCompleting}
       data-testid="startup-loader-screen"
-      className={`fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#FFFFFF] text-[#111111] select-none px-6 transition-all duration-300 ${
+      className={`fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[var(--bg-app)] text-[var(--text-primary)] select-none px-6 transition-all duration-300 ${
         isCompleting ? 'etp-loader-exit' : ''
       }`}
       style={{
         backgroundImage:
-          'radial-gradient(circle at 50% 38%, rgba(232, 248, 236, 0.85) 0%, rgba(255, 255, 255, 1) 58%)'
+          'radial-gradient(circle at 50% 38%, rgba(0, 179, 45, 0.14) 0%, transparent 58%)'
       }}
     >
       <div className="w-full max-w-[380px] flex flex-col items-center text-center">
@@ -60,12 +60,12 @@ export const StartupLoaderScreen: React.FC<StartupLoaderScreenProps> = ({
         <div className="relative mb-6 flex items-center justify-center">
           <div
             aria-hidden="true"
-            className={`absolute inset-0 rounded-2xl bg-[#E8F8EC] ${
+            className={`absolute inset-0 rounded-2xl bg-[var(--color-primary-light)] ${
               isCompleting ? 'scale-110 opacity-0 transition-all duration-300' : 'etp-logo-halo'
             }`}
           />
           <div
-            className={`relative w-20 h-20 rounded-2xl bg-[#FFFFFF] border border-[#00B32D]/25 flex items-center justify-center overflow-hidden shadow-[0_10px_28px_rgba(0,179,45,0.14)] ${
+            className={`relative w-20 h-20 rounded-2xl bg-[var(--bg-card)] border border-[var(--color-primary-border)] flex items-center justify-center overflow-hidden shadow-[0_10px_28px_rgba(0,179,45,0.14)] ${
               isCompleting ? 'scale-105 transition-transform duration-300' : 'etp-logo-breathe'
             }`}
           >
@@ -84,10 +84,10 @@ export const StartupLoaderScreen: React.FC<StartupLoaderScreenProps> = ({
         </div>
 
         {/* Prominent Brand Wordmark */}
-        <h1 className="text-[28px] font-extrabold tracking-[-0.03em] leading-tight text-[#111111] m-0">
+        <h1 className="text-[28px] font-extrabold tracking-[-0.03em] leading-tight text-[var(--text-primary)] m-0">
           Easy<span className="text-[#00B32D]">To</span>Print
         </h1>
-        <p className="mt-1.5 text-[13px] font-medium text-[#525B54]">
+        <p className="mt-1.5 text-[13px] font-medium text-[var(--text-secondary)]">
           Windows Desktop Print Agent
         </p>
 
@@ -99,7 +99,7 @@ export const StartupLoaderScreen: React.FC<StartupLoaderScreenProps> = ({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-label="Startup progress"
-            className="relative h-2 w-full overflow-hidden rounded-full bg-[#E8F8EC]"
+            className="relative h-2 w-full overflow-hidden rounded-full bg-[var(--color-primary-light)]"
           >
             <div
               className="h-full w-full origin-left rounded-full bg-gradient-to-r from-[#00B32D] to-[#008F25] transition-transform duration-300 ease-out"
@@ -115,8 +115,8 @@ export const StartupLoaderScreen: React.FC<StartupLoaderScreenProps> = ({
 
           {/* Dynamic Status Message & Tabular Percentage */}
           <div className="mt-3.5 flex items-center justify-between gap-3 text-[13px]">
-            <span className="font-semibold text-[#111111] truncate">{statusText}</span>
-            <span className="font-mono text-[12px] font-semibold text-[#008F25] tabular-nums shrink-0">
+            <span className="font-semibold text-[var(--text-primary)] truncate">{statusText}</span>
+            <span className="font-mono text-[12px] font-semibold text-[#00B32D] tabular-nums shrink-0">
               {progress}%
             </span>
           </div>
@@ -130,38 +130,38 @@ export const StartupLoaderScreen: React.FC<StartupLoaderScreenProps> = ({
           <span
             className={
               steps.internet === 'done'
-                ? 'text-[#008F25] font-semibold'
+                ? 'text-[#00B32D] font-semibold'
                 : steps.internet === 'active'
-                ? 'text-[#111111] font-semibold'
-                : 'text-[#848D86]'
+                ? 'text-[var(--text-primary)] font-semibold'
+                : 'text-[var(--text-muted)]'
             }
           >
             Internet
           </span>
-          <span aria-hidden="true" className="text-[#C8D1C8]">
+          <span aria-hidden="true" className="text-[var(--border-strong)]">
             ·
           </span>
           <span
             className={
               steps.backend === 'done'
-                ? 'text-[#008F25] font-semibold'
+                ? 'text-[#00B32D] font-semibold'
                 : steps.backend === 'active'
-                ? 'text-[#111111] font-semibold'
-                : 'text-[#848D86]'
+                ? 'text-[var(--text-primary)] font-semibold'
+                : 'text-[var(--text-muted)]'
             }
           >
             Secure Server
           </span>
-          <span aria-hidden="true" className="text-[#C8D1C8]">
+          <span aria-hidden="true" className="text-[var(--border-strong)]">
             ·
           </span>
           <span
             className={
               steps.workspace === 'done'
-                ? 'text-[#008F25] font-semibold'
+                ? 'text-[#00B32D] font-semibold'
                 : steps.workspace === 'active'
-                ? 'text-[#111111] font-semibold'
-                : 'text-[#848D86]'
+                ? 'text-[var(--text-primary)] font-semibold'
+                : 'text-[var(--text-muted)]'
             }
           >
             Workspace

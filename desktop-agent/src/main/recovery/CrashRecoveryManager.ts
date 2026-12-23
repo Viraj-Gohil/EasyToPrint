@@ -47,8 +47,8 @@ export class CrashRecoveryManager {
   public static cleanStaleSpoolFiles(now = Date.now()): { removedPartFiles: number; removedStaleFiles: number } {
     let removedPartFiles = 0;
     let removedStaleFiles = 0;
-    const maxSpoolAgeMs = 24 * 60 * 60 * 1000; // 24 hours
-    const maxCacheAgeMs = 72 * 60 * 60 * 1000; // 72 hours
+    const maxSpoolAgeMs = 24 * 60 * 60 * 1000; // 24 hours hard max
+    const maxCacheAgeMs = 24 * 60 * 60 * 1000; // 24 hours hard max
 
     try {
       const spoolDir = getTempSpoolDir();
@@ -94,6 +94,36 @@ export class CrashRecoveryManager {
               removedStaleFiles++;
             }
           } catch {}
+        }
+      }
+    } catch {}
+
+    // Immediately purge any leftover temp files for finalized or expired (>24h) jobs
+    try {
+      const spoolDir = getTempSpoolDir();
+      const finalizedOrExpiredJobIds = new Set(
+        localVault
+          .getAllJobs()
+          .filter((j) => {
+            const st = String(j.printStatus || '').toUpperCase();
+            const createdMs = j.createdAt ? Date.parse(j.createdAt) : NaN;
+            const expired = Number.isFinite(createdMs) && now - createdMs > maxSpoolAgeMs;
+            return st === 'COMPLETED' || st === 'CANCELLED' || expired;
+          })
+          .map((j) => j.id)
+      );
+      if (finalizedOrExpiredJobIds.size > 0 && fs.existsSync(spoolDir)) {
+        for (const file of fs.readdirSync(spoolDir)) {
+          const matchesFinalized = Array.from(finalizedOrExpiredJobIds).some((id) => file.includes(id));
+          if (matchesFinalized) {
+            const filePath = path.join(spoolDir, file);
+            try {
+              if (fs.existsSync(filePath)) {
+                fs.rmSync(filePath, { recursive: true, force: true });
+                removedStaleFiles++;
+              }
+            } catch {}
+          }
         }
       }
     } catch {}

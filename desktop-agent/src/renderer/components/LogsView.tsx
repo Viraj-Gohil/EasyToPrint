@@ -405,7 +405,7 @@ export const LogsView: React.FC<LogsViewProps> = ({ logs, onClearLogs, onExportL
                     onClick={() => setSelectedLog(log)}
                     className={`p-2 rounded-md flex items-start gap-2.5 transition-colors cursor-pointer leading-snug select-text ${
                       isSelected
-                        ? 'bg-[#E8F8EC] border border-[#BCEAC4] text-[#111111]'
+                        ? 'bg-[var(--status-success-bg)] border border-[var(--status-success-border)] text-[var(--text-primary)]'
                         : isError
                         ? 'bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA] hover:bg-[#FEE2E2]'
                         : isWarn
@@ -561,7 +561,7 @@ export const LogsView: React.FC<LogsViewProps> = ({ logs, onClearLogs, onExportL
               <button
                 type="button"
                 onClick={() => setShowClearModal(false)}
-                className="text-[#848D86] hover:text-[#111111] cursor-pointer"
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -571,7 +571,7 @@ export const LogsView: React.FC<LogsViewProps> = ({ logs, onClearLogs, onExportL
               This action will clear the visible diagnostic log entries from your active screen session.
             </p>
 
-            <div className="p-3 rounded-lg bg-[#F0F4F1] border border-[#E1E7E1] text-xs text-[#646B65] font-medium leading-relaxed">
+            <div className="p-3 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-default)] text-xs text-[var(--text-secondary)] font-medium leading-relaxed">
               <strong>Retained Safety Logs:</strong> Critical crash records and persistent diagnostic files safely remain saved on local disk under your user AppData directory.
             </div>
 

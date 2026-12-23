@@ -5,10 +5,8 @@
  * - Production API endpoint:    https://api.easytoprint.app/api
  * - Production Socket endpoint: https://api.easytoprint.app
  * - Official Web Portal:        https://easytoprint.app
- * - Preserves existing shop configs pointing to `https://easytoprint.devpixel.space` during migration
- *   so currently installed Windows Agents keep working without forced reconfiguration.
- * - Automatically upgrades retired `printflow.devpixel.space` or static `easytoprint.app` URLs
- *   to `https://api.easytoprint.app`.
+ * - Automatically upgrades retired `printflow.devpixel.space`, `easytoprint.devpixel.space`,
+ *   or static `easytoprint.app` URLs to `https://api.easytoprint.app`.
  */
 
 export const OFFICIAL_AGENT_SERVER_URL = 'https://api.easytoprint.app';
@@ -17,7 +15,7 @@ export const OFFICIAL_AGENT_SOCKET_URL = 'https://api.easytoprint.app';
 export const OFFICIAL_AGENT_PORTAL_URL = 'https://easytoprint.app';
 export const PREVIOUS_AGENT_SERVER_URL = 'https://easytoprint.devpixel.space';
 
-const RETIRED_AGENT_HOST_PATTERN = /^https?:\/\/(www\.)?printflow\.devpixel\.space(\/api)?$/i;
+const RETIRED_AGENT_HOST_PATTERN = /^https?:\/\/(www\.)?(printflow|easytoprint)\.devpixel\.space(\/api)?$/i;
 const STATIC_FRONTEND_API_PATTERN = /^https?:\/\/(www\.)?easytoprint\.app(\/api)?$/i;
 
 function readAgentEnv(key: string): string {
@@ -64,8 +62,8 @@ export function getDefaultAgentSocketUrl(): string {
 
 /**
  * Normalizes a configured agent server URL safely.
- * Preserves custom URLs, localhost dev URLs, and existing `easytoprint.devpixel.space`
- * installations while routing static `easytoprint.app` or retired domains to `https://api.easytoprint.app`.
+ * Preserves custom URLs and localhost dev URLs while routing retired `*.devpixel.space`
+ * domains or static `easytoprint.app` to `https://api.easytoprint.app`.
  */
 export function normalizeAgentServerUrl(rawUrl: unknown): string {
   const fallback = getDefaultAgentServerUrl();

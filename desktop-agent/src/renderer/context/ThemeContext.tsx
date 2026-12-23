@@ -8,6 +8,7 @@ export interface ThemeContextValue {
   resolvedTheme: ResolvedTheme;
   setTheme: (theme: ThemePreference) => void;
   toggleTheme: () => void;
+  syncThemeFromConfig: (theme: ThemePreference) => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue | undefined>(undefined);
@@ -78,6 +79,19 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     applyAndPersist(newTheme);
   }, [applyAndPersist]);
 
+  const syncThemeFromConfig = useCallback((pref: ThemePreference) => {
+    if (pref !== 'light' && pref !== 'dark' && pref !== 'system') return;
+    setThemeState(pref);
+    try {
+      localStorage.setItem(STORAGE_KEY, pref);
+    } catch {
+      // Ignore
+    }
+    const resolved = resolveTheme(pref);
+    setResolvedTheme(resolved);
+    applyThemeToDOM(resolved);
+  }, []);
+
   const toggleTheme = useCallback(() => {
     setThemeState((prev) => {
       const next: ThemePreference = prev === 'light' ? 'dark' : prev === 'dark' ? 'system' : 'light';
@@ -121,7 +135,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [theme]);
 
   return (
-    <ThemeContext.Provider value={{ theme, resolvedTheme, setTheme, toggleTheme }}>
+    <ThemeContext.Provider value={{ theme, resolvedTheme, setTheme, toggleTheme, syncThemeFromConfig }}>
       {children}
     </ThemeContext.Provider>
   );

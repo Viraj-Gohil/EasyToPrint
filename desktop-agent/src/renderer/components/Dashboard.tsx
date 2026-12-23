@@ -475,7 +475,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium ${
                 canMultipleQueues
                   ? 'bg-[#E8F8EC] text-[#008F25] border-[#BCEAC4]'
-                  : 'bg-[#F0F4F1] text-[#646B65] border-[#E1E7E1]'
+                  : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-default)]'
               }`}>
                 {canMultipleQueues ? <CheckCircle2 className="w-3.5 h-3.5 text-[#00B32D]" /> : <Lock className="w-3 h-3 text-[#848D86]" />}
                 Multi-Printer Queues {canMultipleQueues ? `(up to ${printerLimit})` : '(Growth/Business)'}
@@ -484,7 +484,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium ${
                 canSmartRouting
                   ? 'bg-[#E8F8EC] text-[#008F25] border-[#BCEAC4]'
-                  : 'bg-[#F0F4F1] text-[#646B65] border-[#E1E7E1]'
+                  : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-default)]'
               }`}>
                 {canSmartRouting ? <CheckCircle2 className="w-3.5 h-3.5 text-[#00B32D]" /> : <Lock className="w-3 h-3 text-[#848D86]" />}
                 Smart Capability Routing {canSmartRouting ? 'Active' : '(Growth/Business)'}
@@ -493,7 +493,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium ${
                 canLoadBalancing
                   ? 'bg-[#E8F8EC] text-[#008F25] border-[#BCEAC4]'
-                  : 'bg-[#F0F4F1] text-[#646B65] border-[#E1E7E1]'
+                  : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-default)]'
               }`}>
                 {canLoadBalancing ? <Zap className="w-3.5 h-3.5 text-[#00B32D]" /> : <Lock className="w-3 h-3 text-[#848D86]" />}
                 Dynamic Load Balancing {canLoadBalancing ? 'Active' : '(Business Only)'}

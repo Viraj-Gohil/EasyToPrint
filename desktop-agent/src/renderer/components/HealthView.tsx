@@ -654,7 +654,7 @@ export const HealthView: React.FC<HealthViewProps> = ({ onNavigateQueue }) => {
               <button
                 type="button"
                 onClick={() => setShowCleanupModal(false)}
-                className="text-[#848D86] hover:text-[#111111] cursor-pointer"
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>

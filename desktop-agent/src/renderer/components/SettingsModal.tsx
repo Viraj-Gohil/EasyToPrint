@@ -402,7 +402,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="p-1 rounded-lg text-[#646B65] hover:bg-[#F7F8F7] cursor-pointer"
+                className="p-1 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -412,7 +412,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="p-4 rounded-xl border border-[#A7F3D0] bg-[#E8F8EC] dark:bg-emerald-950/20 dark:border-emerald-800/60 space-y-3">
             <div className="flex items-center justify-between pb-2 border-b border-[#A7F3D0]/60">
               <span className="text-[11px] font-semibold text-[#008F25] uppercase tracking-wider">Status</span>
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-white text-[#008F25] border border-[#A7F3D0]">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[var(--status-success-bg)] text-[var(--status-success-text)] border border-[var(--status-success-border)]">
                 <span className="w-2 h-2 rounded-full bg-[#00B32D] animate-pulse" />
                 Active &amp; Connected
               </span>

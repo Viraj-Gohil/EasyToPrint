@@ -77,7 +77,16 @@ function classifyNetworkError(err: any): { errorCode: ConnectivityErrorCode; err
       errorMessage: 'Unable to reach EasyToPrint servers.'
     };
   }
-  if (code.includes('CERT') || code.includes('TLS') || code.includes('SSL') || msg.includes('certificate')) {
+  if (
+    code === 'EPROTO' ||
+    code.includes('CERT') ||
+    code.includes('TLS') ||
+    code.includes('SSL') ||
+    msg.includes('certificate') ||
+    msg.includes('ssl') ||
+    msg.includes('tls') ||
+    msg.includes('handshake')
+  ) {
     return {
       errorCode: 'TLS_ERROR',
       errorMessage: 'Secure HTTPS connection could not be established.'
@@ -356,10 +365,12 @@ export class ConnectivityService {
     if (res.ok || res.statusCode === 503) {
       return { ok: true, statusCode: res.statusCode, endpoint: res.endpoint };
     }
+    const mappedErrorCode: ConnectivityErrorCode =
+      !res.errorCode || res.errorCode === 'OFFLINE' ? 'BACKEND_UNREACHABLE' : res.errorCode;
     return {
       ok: false,
       statusCode: res.statusCode,
-      errorCode: res.errorCode || 'BACKEND_UNREACHABLE',
+      errorCode: mappedErrorCode,
       errorMessage: res.errorMessage || 'Unable to verify secure connection to EasyToPrint servers.'
     };
   }
@@ -420,17 +431,45 @@ export class ConnectivityService {
       if (this.disposed || signal.aborted) return this.getSnapshot();
 
       if (internetRes.ok) {
-        this.consecutiveOnlineFailures = 0;
-        return this.emit({
-          isOnline: true,
-          internetVerified: true,
-          backendVerified: true,
-          isChecking: false,
-          errorCode: null,
-          errorMessage: null,
-          lastCheckedAt: new Date().toISOString(),
-          lastVerifiedAt: new Date().toISOString()
-        });
+        const backendRes = await this.runBackendProbe(signal);
+        if (this.disposed || signal.aborted) return this.getSnapshot();
+
+        if (backendRes.ok) {
+          this.consecutiveOnlineFailures = 0;
+          return this.emit({
+            isOnline: true,
+            internetVerified: true,
+            backendVerified: true,
+            isChecking: false,
+            errorCode: null,
+            errorMessage: null,
+            lastCheckedAt: new Date().toISOString(),
+            lastVerifiedAt: new Date().toISOString()
+          });
+        }
+
+        const confirmBackendRes = await this.runBackendProbe(signal);
+        if (this.disposed || signal.aborted) return this.getSnapshot();
+
+        if (confirmBackendRes.ok) {
+          this.consecutiveOnlineFailures = 0;
+          return this.emit({
+            isOnline: true,
+            internetVerified: true,
+            backendVerified: true,
+            isChecking: false,
+            lastCheckedAt: new Date().toISOString(),
+            lastVerifiedAt: new Date().toISOString()
+          });
+        }
+
+        this.consecutiveOnlineFailures += 1;
+        return this.transitionToOffline(
+          confirmBackendRes.errorCode || 'BACKEND_UNREACHABLE',
+          confirmBackendRes.errorMessage || 'Unable to reach EasyToPrint servers.',
+          true,
+          { internetVerified: true }
+        );
       }
 
       // Confirm once immediately before declaring runtime offline to avoid transient 1-packet drops
@@ -449,7 +488,7 @@ export class ConnectivityService {
       }
 
       this.consecutiveOnlineFailures += 1;
-      return this.transitionToOffline(confirmRes.errorCode || 'OFFLINE', confirmRes.errorMessage || 'Internet connection lost.', true);
+      return this.transitionToOffline(confirmRes.errorCode || 'OFFLINE', confirmRes.errorMessage || 'Internet connection lost.', true, { internetVerified: false });
     }
 
     // Full Startup / Recovery / Manual Retry State Machine
@@ -507,7 +546,8 @@ export class ConnectivityService {
       return this.transitionToOffline(
         backendResult.errorCode || 'BACKEND_UNREACHABLE',
         backendResult.errorMessage || 'Unable to verify secure connection to EasyToPrint.',
-        this.state.hasCompletedStartup
+        this.state.hasCompletedStartup,
+        { internetVerified: true }
       );
     }
 
@@ -579,17 +619,19 @@ export class ConnectivityService {
   private transitionToOffline(
     errorCode: ConnectivityErrorCode,
     errorMessage: string,
-    wasPreviouslyStarted: boolean
+    wasPreviouslyStarted: boolean,
+    options?: { internetVerified?: boolean }
   ): ConnectivitySnapshot {
     const previouslyOnline = this.state.isOnline || this.state.phase === 'DASHBOARD';
+    const internetVerified = Boolean(options?.internetVerified);
     const nextSnapshot = this.emit({
       phase: 'OFFLINE_BLOCKING_SCREEN',
       isOnline: false,
-      internetVerified: false,
+      internetVerified,
       backendVerified: false,
       isChecking: false,
       progress: 0,
-      statusMessage: 'No internet connection',
+      statusMessage: internetVerified ? 'EasyToPrint server unavailable' : 'No internet connection',
       errorCode,
       errorMessage,
       lastCheckedAt: new Date().toISOString(),

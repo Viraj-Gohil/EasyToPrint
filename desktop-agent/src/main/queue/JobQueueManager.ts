@@ -859,6 +859,10 @@ export class JobQueueManager {
     if (!job || job.printStatus !== 'FAILED' || job.retrySafe !== true) {
       return { success: false, error: 'Job is not eligible for retry. Only failures before printing can be retried safely.' };
     }
+    const createdMs = job.createdAt ? Date.parse(job.createdAt) : NaN;
+    if (Number.isFinite(createdMs) && Date.now() - createdMs > 24 * 60 * 60 * 1000) {
+      return { success: false, error: 'Document has expired under the 24-hour privacy retention policy and cannot be retried.' };
+    }
 
     const reset = await this.apiClient.updateJobStatus(job.id, 'QUEUED', undefined, undefined, true);
     if (!reset.success) {

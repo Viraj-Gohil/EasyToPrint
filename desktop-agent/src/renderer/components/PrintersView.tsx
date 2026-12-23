@@ -505,7 +505,7 @@ export const PrintersView: React.FC<PrintersViewProps> = ({
                       type="button"
                       onClick={() => handleToggleRegistration(printer.name, false)}
                       disabled={registeringPrinter === printer.name}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[#E1E7E1] text-[#646B65] hover:text-[#DC2626] hover:border-[#FECACA] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--status-error-text)] hover:border-[var(--status-error-border)] hover:bg-[var(--status-error-bg)] transition-colors cursor-pointer"
                       title="Unregister this printer to free a subscription slot"
                     >
                       {registeringPrinter === printer.name ? (
@@ -580,10 +580,10 @@ export const PrintersView: React.FC<PrintersViewProps> = ({
                     disabled={!isRegistered || !isEnabled}
                     className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-bold transition-colors ${
                       !isRegistered || !isEnabled
-                        ? 'opacity-40 cursor-not-allowed text-[#848D86] border border-[#E1E7E1]'
+                        ? 'opacity-40 cursor-not-allowed text-[var(--text-muted)] border border-[var(--border-default)]'
                         : isSelected
-                        ? 'bg-[#E8F8EC] text-[#008F25] border border-[#BCEAC4] cursor-default'
-                        : 'bg-white text-[#646B65] border border-[#E1E7E1] hover:bg-[#F0F4F1] cursor-pointer'
+                        ? 'bg-[var(--status-success-bg)] text-[var(--status-success-text)] border border-[var(--status-success-border)] cursor-default'
+                        : 'bg-[var(--bg-card)] text-[var(--text-secondary)] border border-[var(--border-default)] hover:bg-[var(--bg-hover)] cursor-pointer'
                     }`}
                   >
                     {isSelected && <Check className="w-3.5 h-3.5 text-[#00B32D]" />}

@@ -1,42 +1,43 @@
 @import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap');
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
 :root {
   color-scheme: light;
 
   /* EasyToPrint Official Brand Design System Tokens */
-  --bg-app: #F7F7F7;
+  --bg-app: #F7F8F7;
   --bg-surface: #FFFFFF;
   --bg-card: #FFFFFF;
   --bg-sidebar: #FFFFFF;
   --bg-topbar: #FFFFFF;
-  --bg-subtle: #F0F4F1;
+  --bg-subtle: #F0F3F0;
   --bg-hover: #E8F8EC;
   --bg-active: #D6F2DD;
   --bg-input: #FFFFFF;
 
-  /* Primary Green: #00B52D */
-  --color-primary: #00B52D;
+  /* Primary Brand Green: #00B32D */
+  --color-primary: #00B32D;
   --color-primary-hover: #008F25;
   --color-primary-active: #00731E;
   --color-primary-light: #E8F8EC;
   --color-primary-border: #BCEAC4;
 
-  /* Typography: Primary Text (#080808), Secondary Text (#777777) */
-  --text-primary: #080808;
-  --text-heading: #080808;
-  --text-body: #777777;
-  --text-secondary: #777777;
-  --text-muted: #848D86;
-  --text-faint: #A5AFA7;
+  /* Typography: Primary (#111111), Secondary (#646B65), Muted (#71717A) */
+  --text-primary: #111111;
+  --text-heading: #111111;
+  --text-body: #646B65;
+  --text-secondary: #646B65;
+  --text-muted: #71717A;
+  --text-faint: #A1A1AA;
   --text-inverse: #FFFFFF;
 
-  /* Borders: Light Grey (#E1E7E1) */
+  /* Borders: #E1E7E1 */
   --border-default: #E1E7E1;
-  --border-subtle: #F0F4F1;
+  --border-subtle: #EDF1ED;
   --border-strong: #C8D1C8;
-  --border-focus: #00B52D;
-  --ring-focus: rgba(0, 181, 45, 0.18);
+  --border-focus: #00B32D;
+  --ring-focus: rgba(0, 179, 45, 0.2);
 
   /* Status Tokens: Online (#00B52D), Warning (#E6A000), Error (#DC2626), Neutral (#64748B) */
   --status-success: #00B52D;
@@ -108,54 +109,58 @@
   color-scheme: dark;
 
   --bg-app: #0B1120;
-  --bg-surface: #131D33;
-  --bg-card: #131D33;
-  --bg-sidebar: #131D33;
-  --bg-topbar: #131D33;
-  --bg-subtle: #192542;
-  --bg-hover: #1E2D4E;
-  --bg-active: #233762;
+  --bg-surface: #141E2F;
+  --bg-card: #141E2F;
+  --bg-sidebar: #141E2F;
+  --bg-topbar: #141E2F;
+  --bg-subtle: #1A273D;
+  --bg-hover: #1E2D45;
+  --bg-active: #233654;
   --bg-input: #0F172A;
 
-  --color-primary: #00B52D;
-  --color-primary-hover: #008F25;
-  --color-primary-active: #00731E;
-  --color-primary-light: rgba(0, 181, 45, 0.16);
-  --color-primary-border: rgba(0, 181, 45, 0.35);
+  --color-primary: #00B32D;
+  --color-primary-hover: #00CC36;
+  --color-primary-active: #008F25;
+  --color-primary-light: rgba(0, 179, 45, 0.16);
+  --color-primary-border: rgba(0, 179, 45, 0.35);
 
-  --text-primary: #F8FAFC;
-  --text-heading: #F8FAFC;
+  --text-primary: #F1F5F9;
+  --text-heading: #F1F5F9;
   --text-body: #94A3B8;
   --text-secondary: #94A3B8;
   --text-muted: #64748B;
   --text-faint: #475569;
-  --text-inverse: #0F172A;
+  --text-inverse: #0B1120;
 
-  --border-default: #1E293B;
-  --border-subtle: #192542;
+  --border-default: #263244;
+  --border-subtle: #1C2738;
   --border-strong: #334155;
-  --border-focus: #00B52D;
-  --ring-focus: rgba(0, 181, 45, 0.25);
+  --border-focus: #00B32D;
+  --ring-focus: rgba(0, 179, 45, 0.25);
 
-  --status-success-bg: rgba(16, 185, 129, 0.14);
-  --status-success-text: #34D399;
-  --status-success-border: rgba(16, 185, 129, 0.3);
+  --status-success: #00CC36;
+  --status-success-bg: rgba(0, 179, 45, 0.16);
+  --status-success-text: #4ADE80;
+  --status-success-border: rgba(0, 179, 45, 0.34);
 
-  --status-error-bg: rgba(239, 68, 68, 0.14);
-  --status-error-text: #F87171;
-  --status-error-border: rgba(239, 68, 68, 0.3);
+  --status-error: #F87171;
+  --status-error-bg: rgba(239, 68, 68, 0.15);
+  --status-error-text: #FCA5A5;
+  --status-error-border: rgba(239, 68, 68, 0.32);
 
-  --status-warning-bg: rgba(245, 158, 11, 0.14);
-  --status-warning-text: #FBBF24;
-  --status-warning-border: rgba(245, 158, 11, 0.3);
+  --status-warning: #FBBF24;
+  --status-warning-bg: rgba(245, 158, 11, 0.15);
+  --status-warning-text: #FCD34D;
+  --status-warning-border: rgba(245, 158, 11, 0.32);
 
-  --status-info-bg: rgba(2, 132, 199, 0.14);
-  --status-info-text: #38BDF8;
-  --status-info-border: rgba(2, 132, 199, 0.3);
+  --status-info: #38BDF8;
+  --status-info-bg: rgba(2, 132, 199, 0.16);
+  --status-info-text: #7DD3FC;
+  --status-info-border: rgba(56, 189, 248, 0.32);
 
-  --status-blue-bg: rgba(0, 181, 45, 0.15);
-  --status-blue-text: #34D399;
-  --status-blue-border: rgba(0, 181, 45, 0.32);
+  --status-blue-bg: rgba(0, 179, 45, 0.16);
+  --status-blue-text: #4ADE80;
+  --status-blue-border: rgba(0, 179, 45, 0.34);
 
   --shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.3);
   --shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.4);
@@ -190,6 +195,13 @@
     font-size: 14px;
     line-height: 1.5;
     transition: background-color var(--transition-normal), color var(--transition-normal);
+  }
+
+  .dark body,
+  [data-theme="dark"] body {
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
   }
 
   h1, h2, h3, h4, h5, h6 {
@@ -317,8 +329,9 @@
 }
 
 .danger-button:hover:not(:disabled) {
-  background-color: #FEE2E2;
-  border-color: #FCA5A5;
+  background-color: var(--status-error);
+  color: #FFFFFF !important;
+  border-color: var(--status-error);
 }
 
 /* Form Controls (Height 42-46px, Corner Radius 10px, Input Background #FFFFFF) */
