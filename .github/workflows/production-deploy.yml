@@ -1,0 +1,218 @@
+name: Production CI/CD (Backend & Frontend)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'backend/**'
+      - 'frontend/**'
+      - 'wrangler.jsonc'
+      - 'deployment/aws/ci-deploy-backend.sh'
+      - '.github/workflows/production-deploy.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'backend/**'
+      - 'frontend/**'
+      - 'wrangler.jsonc'
+  workflow_dispatch:
+    inputs:
+      deploy_backend:
+        description: 'Deploy backend to AWS Lightsail'
+        type: boolean
+        default: false
+      deploy_frontend:
+        description: 'Deploy frontend to Cloudflare Workers'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    name: Detect Changed Services
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect backend and frontend changes
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            backend:
+              - 'backend/**'
+              - 'deployment/aws/ci-deploy-backend.sh'
+            frontend:
+              - 'frontend/**'
+              - 'wrangler.jsonc'
+
+  backend-ci:
+    name: Backend Typecheck, Tests & Build
+    needs: changes
+    if: |
+      needs.changes.outputs.backend == 'true' ||
+      (github.event_name == 'workflow_dispatch' && inputs.deploy_backend == true)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run backend typecheck
+        run: npm run typecheck
+
+      - name: Run backend unit & security test suites
+        run: |
+          npm test
+          npx tsx tests/storage-cleanup.test.ts
+
+      - name: Build backend bundle
+        run: npm run build
+
+  frontend-ci:
+    name: Frontend Typecheck & Build
+    needs: changes
+    if: |
+      needs.changes.outputs.frontend == 'true' ||
+      (github.event_name == 'workflow_dispatch' && inputs.deploy_frontend == true)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run frontend typecheck
+        run: npm run typecheck
+
+      - name: Build frontend assets
+        run: npm run build
+
+  deploy-backend:
+    name: Deploy Backend to AWS Lightsail
+    needs: [changes, backend-ci]
+    if: |
+      github.ref == 'refs/heads/main' &&
+      (
+        (github.event_name == 'push' && needs.changes.outputs.backend == 'true') ||
+        (github.event_name == 'workflow_dispatch' && inputs.deploy_backend == true)
+      )
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://api.easytoprint.app/api/health
+    concurrency:
+      group: production-backend-deploy
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare SSH credentials and verified host keys
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.LIGHTSAIL_SSH_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+          printf '%s\n' "${{ secrets.LIGHTSAIL_SSH_KEY }}" > ~/.ssh/easytoprint_deploy_key
+          chmod 600 ~/.ssh/easytoprint_deploy_key
+
+      - name: Package and deploy backend in isolated release directory
+        env:
+          SSH_HOST: ${{ secrets.LIGHTSAIL_SSH_HOST }}
+          SSH_USER: ${{ secrets.LIGHTSAIL_SSH_USER }}
+          RELEASE_ID: release-${{ github.run_number }}-${{ github.run_attempt }}
+        run: |
+          RELEASE_DIR="/home/${SSH_USER}/easytoprint-releases/${RELEASE_ID}"
+          SSH_OPTS="-i ~/.ssh/easytoprint_deploy_key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o BatchMode=yes"
+
+          ssh $SSH_OPTS "${SSH_USER}@${SSH_HOST}" "mkdir -p '${RELEASE_DIR}'"
+
+          tar \
+            --exclude='backend/node_modules' \
+            --exclude='backend/dist' \
+            --exclude='backend/.env' \
+            --exclude='backend/logs' \
+            -czf - backend deployment/aws/ci-deploy-backend.sh \
+            | ssh $SSH_OPTS "${SSH_USER}@${SSH_HOST}" "tar -xzf - -C '${RELEASE_DIR}'"
+
+          ssh $SSH_OPTS "${SSH_USER}@${SSH_HOST}" \
+            "chmod +x '${RELEASE_DIR}/deployment/aws/ci-deploy-backend.sh' && '${RELEASE_DIR}/deployment/aws/ci-deploy-backend.sh' '${RELEASE_DIR}'"
+
+      - name: Cleanup SSH key
+        if: always()
+        run: rm -f ~/.ssh/easytoprint_deploy_key ~/.ssh/known_hosts
+
+  deploy-frontend:
+    name: Deploy Frontend to Cloudflare Workers
+    needs: [changes, frontend-ci]
+    if: |
+      github.ref == 'refs/heads/main' &&
+      (
+        (github.event_name == 'push' && needs.changes.outputs.frontend == 'true') ||
+        (github.event_name == 'workflow_dispatch' && inputs.deploy_frontend == true)
+      )
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://easytoprint.app
+    concurrency:
+      group: production-frontend-deploy
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies & build
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Deploy to Cloudflare Workers
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4 deploy --config wrangler.jsonc

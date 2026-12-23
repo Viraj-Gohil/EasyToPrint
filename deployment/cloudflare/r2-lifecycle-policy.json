@@ -1,0 +1,17 @@
+{
+  "rules": [
+    {
+      "id": "easytoprint-customer-print-docs-24h-hard-expiry",
+      "status": "Enabled",
+      "filter": {
+        "prefix": "shops/"
+      },
+      "expiration": {
+        "days": 1
+      },
+      "abortIncompleteMultipartUpload": {
+        "daysAfterInitiation": 1
+      }
+    }
+  ]
+}
