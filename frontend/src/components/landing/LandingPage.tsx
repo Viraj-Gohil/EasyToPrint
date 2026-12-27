@@ -283,7 +283,7 @@ export const LandingPage: React.FC = () => {
                             <div className="w-6 h-6 rounded-md bg-[#00B32D] text-white flex items-center justify-center">
                               <Laptop className="w-3.5 h-3.5" />
                             </div>
-                            <span className="text-xs font-bold text-[#111111]">EasyToPrint Windows Agent v1.4.2</span>
+                            <span className="text-xs font-bold text-[#111111]">EasyToPrint Windows Agent v1.4.3</span>
                           </div>
                           <span className="text-[10px] font-semibold text-[#008F25] flex items-center gap-1">
                             <span className="w-1.5 h-1.5 rounded-full bg-[#00B32D]" />

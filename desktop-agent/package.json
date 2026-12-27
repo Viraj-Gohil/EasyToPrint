@@ -1,7 +1,7 @@
 {
   "name": "easytoprint-agent",
   "productName": "EasyToPrint",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "type": "module",
   "description": "EasyToPrint - Windows Desktop Print Spooler & Shop Print Automation",
   "author": "EasyToPrint Cloud Technologies",

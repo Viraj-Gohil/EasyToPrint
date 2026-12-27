@@ -354,8 +354,8 @@ export class LocalDataVault {
     };
     if (toPersist.authToken) {
       toPersist.encryptedToken = safeVault.encryptSecret(toPersist.authToken);
-      delete toPersist.authToken;
     }
+    delete toPersist.authToken;
     const temporaryPath = `${this.configFilePath}.tmp`;
     fs.writeFileSync(temporaryPath, JSON.stringify(toPersist, null, 2), 'utf8');
     fs.renameSync(temporaryPath, this.configFilePath);
@@ -386,6 +386,24 @@ export class LocalDataVault {
       logger.error('AGENT', 'Failed to save configuration securely', { error: message });
       throw new Error(`Could not securely save agent configuration: ${message}`);
     }
+  }
+
+  /**
+   * Clears authentication credentials and shop session state on logout/revocation
+   * while preserving device identity, printer settings, and theme preferences.
+   */
+  public clearCredentials(): void {
+    this.saveConfig({
+      authToken: '',
+      hasStoredCredentials: false,
+      shopId: '',
+      shopSlug: undefined,
+      shopDetails: undefined
+    });
+    this.lastHeartbeatAt = null;
+    this.lastSyncAt = null;
+    this.persistAgentState();
+    logger.info('AUTH', 'Authentication credentials cleared; device identity and printer settings preserved.');
   }
 
   public resetConfig(): void {

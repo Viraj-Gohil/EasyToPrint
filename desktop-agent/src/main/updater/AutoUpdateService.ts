@@ -147,7 +147,7 @@ export class AutoUpdateService {
     hasActivePrintJobs: () => boolean;
     onStateChanged?: (snapshot: UpdaterStateSnapshot) => void;
   }) {
-    this.currentVersion = options.currentVersion || '1.4.2';
+    this.currentVersion = options.currentVersion || '1.4.3';
     this.feedUrl =
       (options.feedUrl || process.env.EASYTOPRINT_UPDATE_URL || 'https://api.easytoprint.app/api/agent/releases/latest').trim();
     this.publicKeyPem = (options.publicKeyPem || process.env.EASYTOPRINT_UPDATE_PUBLIC_KEY || '').trim();

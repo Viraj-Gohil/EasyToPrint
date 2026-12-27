@@ -30,6 +30,7 @@ const {
   logger
 } = await import('../src/main/logger/AgentLogger.js');
 const { ApiClient } = await import('../src/main/api/ApiClient.js');
+const { LocalDataVault } = await import('../src/main/storage/LocalDataVault.js');
 const { classifyWin32PrinterStatus } = await import('../src/main/printer/WindowsPrinterManager.js');
 const { EscPosAdapter } = await import('../src/main/printer/adapters/EscPosAdapter.js');
 const { PDFPrintEngine } = await import('../src/main/printer/engine/PDFPrintEngine.js');
@@ -70,13 +71,13 @@ test('agentDomainConfig normalizes production domains and rejects invalid scheme
 });
 
 test('M2MCrypto enforces User-Agent, safe Windows filenames, printer names, and path confinement', () => {
-  assert.equal(getAgentUserAgent(), 'EasyToPrint-Agent-Win64/v1.4.2');
+  assert.equal(getAgentUserAgent(), 'EasyToPrint-Agent-Win64/v1.4.3');
   const headers = M2MCrypto.buildAuthHeaders({
     agentId: 'agent_1',
     authToken: 'agt_tok_secret123',
     shopId: 'shop_1'
   });
-  assert.equal(headers['User-Agent'], 'EasyToPrint-Agent-Win64/v1.4.2');
+  assert.equal(headers['User-Agent'], 'EasyToPrint-Agent-Win64/v1.4.3');
   assert.equal(headers['x-agent-id'], 'agent_1');
   assert.equal(headers['x-agent-token'], 'agt_tok_secret123');
   assert.equal(headers['x-shop-id'], 'shop_1');
@@ -712,4 +713,36 @@ test('ConnectivityService distinguishes internet failure from backend unavailabi
   assert.equal(recoveredSnap.isOnline, true);
   assert.equal(recoveredSnap.internetVerified, true);
   assert.equal(recoveredSnap.backendVerified, true);
+});
+
+test('LocalDataVault.clearCredentials clears auth session while preserving device identity, printers, and theme', () => {
+  const vault = LocalDataVault.getInstance();
+  const prev = vault.getConfig();
+  try {
+    vault.saveConfig({
+      shopId: 'shop_logout_test',
+      agentId: 'agent_persistent_123',
+      deviceName: 'COUNTER-PC-PERSIST',
+      authToken: 'agt_tok_secret_logout_test',
+      selectedPrinterName: 'HP LaserJet P1007',
+      registeredPrinterNames: ['HP LaserJet P1007'],
+      themePreference: 'dark'
+    });
+    assert.equal(vault.getPublicConfig().hasStoredCredentials, true);
+
+    vault.clearCredentials();
+    const afterClear = vault.getConfig();
+    const afterPublic = vault.getPublicConfig();
+
+    assert.equal(afterClear.authToken, '');
+    assert.equal(afterClear.shopId, '');
+    assert.equal(afterPublic.hasStoredCredentials, false);
+    assert.equal(afterClear.agentId, 'agent_persistent_123');
+    assert.equal(afterClear.deviceName, 'COUNTER-PC-PERSIST');
+    assert.equal(afterClear.selectedPrinterName, 'HP LaserJet P1007');
+    assert.deepEqual(afterClear.registeredPrinterNames, ['HP LaserJet P1007']);
+    assert.equal(afterClear.themePreference, 'dark');
+  } finally {
+    vault.saveConfig(prev);
+  }
 });

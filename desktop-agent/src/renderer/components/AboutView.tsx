@@ -150,7 +150,7 @@ export const AboutView: React.FC<AboutViewProps> = ({
 
     const diagText = [
       `=== EasyToPrint Agent System Diagnostics ===`,
-      `Application Version: v${packageMetadata.version || '1.4.2'}`,
+      `Application Version: v${packageMetadata.version || '1.4.3'}`,
       `Electron Version: v${electronVer}`,
       `Node.js Version: v${nodeVer}`,
       `Application Arch: ${osArch}`,
@@ -202,7 +202,7 @@ export const AboutView: React.FC<AboutViewProps> = ({
     }
   };
 
-  const appVersion = packageMetadata.version || '1.4.2';
+  const appVersion = packageMetadata.version || '1.4.3';
   const shopDisplay = config?.shopDetails?.shopName || config?.shopDetails?.name || config?.shopId || 'Main Counter Station';
   const shopIdValue = config?.shopId || '';
   const targetServerUrl = normalizeAgentServerUrl(serverUrl || config?.serverUrl);

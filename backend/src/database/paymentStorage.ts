@@ -3401,32 +3401,55 @@ export async function pairPrintAgent(params: {
 
   let pgResult: { agentId: string; shopId: string; deviceName: string; handoverFrom?: string | null } | null = null;
 
+  const nonTokenRevocationReasons = new Set(['MANUAL_DISCONNECT', 'REMOTE_DISCONNECT', 'REPLACED_BY_NEW_DEVICE']);
+
   if (isNeonDatabaseConfigured()) {
     try {
       const pool = requirePostgresPool();
       if (!isAuthorizedDefaultToken) {
         const tokenCheck = await pool.query(
-          `SELECT agent_id, shop_id, is_revoked FROM print_agent_devices WHERE token_hash = $1 LIMIT 1`,
+          `SELECT agent_id, shop_id, is_revoked, revocation_reason, updated_at
+           FROM print_agent_devices
+           WHERE token_hash = $1
+           ORDER BY updated_at DESC NULLS LAST
+           LIMIT 1`,
           [tokenHash]
         );
         if (!tokenCheck.rowCount || tokenCheck.rows.length === 0) {
           throw new Error('Invalid or unauthorized agent token for this shop.');
         }
         const matched = tokenCheck.rows[0];
-        if (matched.is_revoked) {
+        const reason = String(matched.revocation_reason || '').toUpperCase();
+        if (matched.is_revoked && !nonTokenRevocationReasons.has(reason)) {
           throw new Error('Invalid or unauthorized agent token for this shop.');
         }
         const matchedCanon = await resolvePrintFlowShopId(String(matched.shop_id));
         if (!candidateShopIds.includes(matched.shop_id) && matchedCanon !== canonicalShopId) {
           throw new Error('Invalid or unauthorized agent token for this shop.');
         }
+        // Reject if a newer token has since been issued/activated for this shop
+        const newerTokenCheck = await pool.query(
+          `SELECT 1 FROM print_agent_devices
+           WHERE (shop_id = ANY($1::text[]) OR shop_id = $2)
+             AND token_hash IS NOT NULL
+             AND token_hash != $3
+             AND (is_revoked = false OR revocation_reason = ANY($4::text[]))
+             AND updated_at > $5
+           LIMIT 1`,
+          [candidateShopIds, canonicalShopId, tokenHash, Array.from(nonTokenRevocationReasons), matched.updated_at]
+        );
+        if (newerTokenCheck.rowCount && newerTokenCheck.rowCount > 0) {
+          throw new Error('Invalid or unauthorized agent token for this shop.');
+        }
       } else {
-        // Reject stale default token if the shop already has an active rotated token
+        // Reject stale default token if the shop has a newer rotated token (even if that session is currently logged out)
         const activeRotated = await pool.query(
           `SELECT token_hash FROM print_agent_devices
-           WHERE (shop_id = ANY($1::text[]) OR shop_id = $2) AND is_revoked = false
+           WHERE (shop_id = ANY($1::text[]) OR shop_id = $2)
+             AND (is_revoked = false OR revocation_reason = ANY($3::text[]))
+           ORDER BY updated_at DESC NULLS LAST
            LIMIT 1`,
-          [candidateShopIds, canonicalShopId]
+          [candidateShopIds, canonicalShopId, Array.from(nonTokenRevocationReasons)]
         );
         if (activeRotated.rowCount && activeRotated.rows[0]?.token_hash && activeRotated.rows[0].token_hash !== tokenHash) {
           throw new Error('Invalid or unauthorized agent token for this shop.');
@@ -3545,14 +3568,39 @@ export async function pairPrintAgent(params: {
 
     if (!isNeonDatabaseConfigured()) {
       if (!isAuthorizedDefaultToken) {
-        const matchingVaultDev = Object.values(vault.agentDevices).find((dev) => dev.token_hash === tokenHash);
-        if (!matchingVaultDev || matchingVaultDev.is_revoked || (matchingVaultDev.shop_id !== canonicalShopId && !candidateShopIds.includes(matchingVaultDev.shop_id))) {
+        const matchingVaultDevs = Object.values(vault.agentDevices)
+          .filter((dev) => dev.token_hash === tokenHash)
+          .sort((a, b) => Date.parse(b.updated_at || '0') - Date.parse(a.updated_at || '0'));
+        const matchingVaultDev = matchingVaultDevs[0];
+        const vaultReason = String(matchingVaultDev?.revocation_reason || '').toUpperCase();
+        const reusableSession = !matchingVaultDev?.is_revoked || nonTokenRevocationReasons.has(vaultReason);
+        if (
+          !matchingVaultDev ||
+          !reusableSession ||
+          (matchingVaultDev.shop_id !== canonicalShopId && !candidateShopIds.includes(matchingVaultDev.shop_id))
+        ) {
+          throw new Error('Invalid or unauthorized agent token for this shop.');
+        }
+        const matchedUpdatedAt = Date.parse(matchingVaultDev.updated_at || '0');
+        const supersededByNewer = Object.values(vault.agentDevices).some((dev) => {
+          if (dev.shop_id !== canonicalShopId && !candidateShopIds.includes(dev.shop_id)) return false;
+          if (!dev.token_hash || dev.token_hash === tokenHash) return false;
+          const r = String(dev.revocation_reason || '').toUpperCase();
+          if (dev.is_revoked && !nonTokenRevocationReasons.has(r)) return false;
+          return Date.parse(dev.updated_at || '0') > matchedUpdatedAt;
+        });
+        if (supersededByNewer) {
           throw new Error('Invalid or unauthorized agent token for this shop.');
         }
       } else {
-        const activeShopVaultDev = Object.values(vault.agentDevices).find(
-          (dev) => (dev.shop_id === canonicalShopId || candidateShopIds.includes(dev.shop_id)) && !dev.is_revoked
-        );
+        const shopVaultDevs = Object.values(vault.agentDevices)
+          .filter((dev) => {
+            if (dev.shop_id !== canonicalShopId && !candidateShopIds.includes(dev.shop_id)) return false;
+            const r = String(dev.revocation_reason || '').toUpperCase();
+            return !dev.is_revoked || nonTokenRevocationReasons.has(r);
+          })
+          .sort((a, b) => Date.parse(b.updated_at || '0') - Date.parse(a.updated_at || '0'));
+        const activeShopVaultDev = shopVaultDevs[0];
         if (activeShopVaultDev && activeShopVaultDev.token_hash !== tokenHash) {
           throw new Error('Invalid or unauthorized agent token for this shop.');
         }

@@ -208,12 +208,13 @@ test('Agent token rotation enforces shop-owner auth, cross-tenant isolation, ses
     const postDiscHbJson = (await postDiscHbRes.json()) as any;
     assert.equal(postDiscHbJson.code, 'REVOKED');
 
+    // Explicit re-pairing with the still-valid shop pairing token creates a fresh session
     const postDiscPairRes = await fetch(`${baseUrl}/api/agent/pair`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ shopId: shopA, authToken: secondToken, deviceName: 'COUNTER-PC02' })
     });
-    assert.equal(postDiscPairRes.status, 401);
+    assert.equal(postDiscPairRes.status, 200);
 
     // 10. Regenerating token after remote disconnect allows clean reconnection
     const rot3Res = await fetch(`${baseUrl}/api/agent/${agentA}/rotate-token`, {
@@ -286,6 +287,77 @@ test('Agent token rotation enforces shop-owner auth, cross-tenant isolation, ses
     const statusAfterDiscJson = (await statusAfterDisc.json()) as any;
     assert.equal(statusAfterDiscJson.connected, false);
     assert.equal(statusAfterDiscJson.printersCount, 0);
+
+    // 15. Re-login with SAME valid pairing token after remote disconnect succeeds, then manual M2M logout revokes session while keeping token reusable
+    const rePairAfterRemoteDisc = await fetch(`${baseUrl}/api/agent/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shopId: shopA, authToken: thirdToken, deviceName: 'DESKTOP-SYNC-PC', agentId: agentA })
+    });
+    assert.equal(rePairAfterRemoteDisc.status, 200);
+
+    const manualLogoutRes = await fetch(`${baseUrl}/api/agent/disconnect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-agent-id': agentA,
+        'x-agent-token': thirdToken
+      },
+      body: JSON.stringify({ shopId: shopA })
+    });
+    assert.equal(manualLogoutRes.status, 200);
+
+    // Revoked session heartbeat must be rejected after manual logout
+    const revokedHbRes = await fetch(`${baseUrl}/api/agent/heartbeat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-agent-id': agentA,
+        'x-agent-token': thirdToken
+      },
+      body: JSON.stringify({ shopId: shopA, printers: [] })
+    });
+    assert.ok(revokedHbRes.status === 401 || revokedHbRes.status === 403);
+
+    // Repeated login -> logout -> login with the SAME valid pairing token must succeed
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const reLoginRes = await fetch(`${baseUrl}/api/agent/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ shopId: shopA, authToken: thirdToken, deviceName: 'DESKTOP-SYNC-PC', agentId: agentA })
+      });
+      assert.equal(reLoginRes.status, 200);
+
+      const cycleHb = await fetch(`${baseUrl}/api/agent/heartbeat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-agent-id': agentA,
+          'x-agent-token': thirdToken
+        },
+        body: JSON.stringify({ shopId: shopA, printers: [] })
+      });
+      assert.equal(cycleHb.status, 200);
+
+      const cycleLogout = await fetch(`${baseUrl}/api/agent/disconnect`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-agent-id': agentA,
+          'x-agent-token': thirdToken
+        },
+        body: JSON.stringify({ shopId: shopA })
+      });
+      assert.equal(cycleLogout.status, 200);
+    }
+
+    // Old rotated token (secondToken) remains permanently rejected even when current session is logged out
+    const staleOldTokenRes = await fetch(`${baseUrl}/api/agent/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shopId: shopA, authToken: secondToken, deviceName: 'DESKTOP-SYNC-PC', agentId: agentA })
+    });
+    assert.equal(staleOldTokenRes.status, 401);
 
     // 13. ShopPrintAgent.tsx uses synchronized displayDeviceName in both banner and Device Host card
     const shopAgentSrc = fs.readFileSync(

@@ -124,7 +124,15 @@ export class PrintAgentService {
 
     logger.info('NETWORK', 'Internet restored. Revalidating backend connection and resuming synchronization...');
     reportProgress?.(92, 'Almost ready...');
-    await this.triggerHeartbeat();
+    const hb = await this.triggerHeartbeat();
+    if (
+      hb.status === 'REVOKED' ||
+      this.currentStatus === 'REVOKED' ||
+      this.currentStatus === 'DISCONNECTED' ||
+      this.currentStatus === 'UNAUTHORIZED'
+    ) {
+      return;
+    }
     await this.pollPendingJobs();
     void outboxManager.flush();
     this.startBackgroundLoops();
@@ -310,7 +318,15 @@ export class PrintAgentService {
 
     // 3. Initial heartbeat & sync
     reportProgress?.(90, 'Almost ready...');
-    await this.triggerHeartbeat();
+    const hb = await this.triggerHeartbeat();
+    if (
+      hb.status === 'REVOKED' ||
+      this.currentStatus === 'REVOKED' ||
+      this.currentStatus === 'DISCONNECTED' ||
+      this.currentStatus === 'UNAUTHORIZED'
+    ) {
+      return;
+    }
 
     // 4. Initial job poll
     await this.pollPendingJobs();
@@ -319,7 +335,7 @@ export class PrintAgentService {
     this.startBackgroundLoops();
   }
 
-  public stop(): void {
+  public stop(options?: { clearWindow?: boolean }): void {
     this.networkAvailable = false;
     this.backgroundLoopsActive = false;
     this.configRevision++;
@@ -350,14 +366,16 @@ export class PrintAgentService {
     }
 
     outboxManager.stopWorker();
-    this.mainWindow = null;
+    if (options?.clearWindow) {
+      this.mainWindow = null;
+    }
     this.setStatus('OFFLINE');
     logger.info('AGENT', 'EasyToPrint Agent service stopped.');
   }
 
   public async prepareForAppShutdown(): Promise<void> {
     const config = localVault.getConfig();
-    this.stop();
+    this.stop({ clearWindow: true });
     if (config.agentId && config.authToken) {
       await this.apiClient.notifyOffline(1500).catch(() => ({ success: false }));
     }
@@ -458,6 +476,9 @@ export class PrintAgentService {
 
   public async triggerHeartbeat(): Promise<{ success: boolean; status?: string }> {
     if (!this.networkAvailable) return { success: false, status: 'OFFLINE' };
+    if (this.currentStatus === 'REVOKED' || this.currentStatus === 'DISCONNECTED') {
+      return { success: false, status: this.currentStatus };
+    }
     if (this.heartbeatInProgress || this.pairingInProgress) return { success: false };
     this.heartbeatInProgress = true;
     const requestRevision = this.configRevision;
@@ -495,6 +516,7 @@ export class PrintAgentService {
           }
         }
         await this.syncEntitlements();
+        if (requestRevision !== this.configRevision) return { success: false };
 
         this.setStatus('ONLINE');
         if (shouldResumeQueue) {
@@ -970,6 +992,12 @@ export class PrintAgentService {
 
       this.notifyPairProgress('Establishing secure connection...');
       this.pairingInProgress = false;
+      this.networkAvailable = true;
+      outboxManager.setNetworkAvailable(true);
+      this.revocationReason = undefined;
+      if (this.currentStatus === 'REVOKED' || this.currentStatus === 'DISCONNECTED' || this.currentStatus === 'UNAUTHORIZED') {
+        this.setStatus('OFFLINE');
+      }
       this.startBackgroundLoops();
       const heartbeat = await this.triggerHeartbeat();
       if (!heartbeat.success) {
@@ -1035,11 +1063,12 @@ export class PrintAgentService {
     }
 
     try {
-      localVault.resetConfig();
+      localVault.clearCredentials();
       this.apiClient.updateConfig(localVault.getConfig());
       this.configRevision++;
+      this.revocationReason = undefined;
       this.setStatus('DISCONNECTED');
-      logger.info('AUTH', 'Agent device disconnected successfully. Stored credentials purged.');
+      logger.info('AUTH', 'Agent device disconnected successfully. Stored credentials cleared.');
       return { success: true };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : 'Unable to purge agent settings.' };

@@ -426,7 +426,7 @@ if (!gotTheLock) {
         ? `${configuredBaseUrl}/api/agent/releases/latest`
         : 'https://api.easytoprint.app/api/agent/releases/latest';
       autoUpdateService = new AutoUpdateService({
-        currentVersion: app.getVersion() || '1.4.2',
+        currentVersion: app.getVersion() || '1.4.3',
         feedUrl: process.env.EASYTOPRINT_UPDATE_URL || defaultFeedUrl,
         publicKeyPem: process.env.EASYTOPRINT_UPDATE_PUBLIC_KEY || '',
         hasActivePrintJobs: () => agentService.hasActivePrintJobs(),
@@ -1060,7 +1060,7 @@ ipcMain.handle('updater:get-state', (event) => {
   if (!autoUpdateService) {
     return {
       status: 'IDLE',
-      currentVersion: app.getVersion() || '1.4.2',
+      currentVersion: app.getVersion() || '1.4.3',
       latestVersion: null,
       channel: 'stable',
       lastCheckedAt: null,

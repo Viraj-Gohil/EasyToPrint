@@ -137,7 +137,7 @@ export const AdminAgents: React.FC = () => {
                     </TableCell>
 
                     <TableCell className="font-mono text-slate-600 text-xs">
-                      {d.agentVersion || d.version || 'v1.4.2'}
+                      {d.agentVersion || d.version || 'v1.4.3'}
                     </TableCell>
 
                     <TableCell className="font-mono text-slate-500 text-xs">

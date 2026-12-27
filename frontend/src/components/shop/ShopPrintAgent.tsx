@@ -27,8 +27,8 @@ import { Chip } from '../ui/Chip';
 import { Button } from '../ui/Button';
 
 const WINDOWS_AGENT_DOWNLOAD_URL =
-  'https://github.com/Viraj-Gohil/easytoprint-releases/releases/download/v1.4.2/print-agent-Setup-1.4.2.exe';
-const WINDOWS_AGENT_INSTALLER_FILENAME = 'print-agent-Setup-1.4.2.exe';
+  'https://github.com/Viraj-Gohil/easytoprint-releases/releases/download/v1.4.3/EasyToPrint-Setup-1.4.3.exe';
+const WINDOWS_AGENT_INSTALLER_FILENAME = 'EasyToPrint-Setup-1.4.3.exe';
 
 export const ShopPrintAgent: React.FC = () => {
   const { activeShop, agents, regenerateAgentToken } = useApp();
@@ -360,7 +360,7 @@ export const ShopPrintAgent: React.FC = () => {
                 Install the desktop spooler client on your shop counter PC to automatically claim paid customer orders and route them directly to your local USB or network printers.
               </p>
               <div className="flex items-center gap-2 text-[11px] text-slate-500 font-mono tabular-nums pt-0.5 flex-wrap">
-                <span>Version 1.4.2</span>
+                <span>Version 1.4.3</span>
                 <span aria-hidden="true">·</span>
                 <span>Direct NSIS Installer</span>
                 <span aria-hidden="true">·</span>
@@ -799,7 +799,7 @@ export const ShopPrintAgent: React.FC = () => {
                   className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#00B52D] hover:bg-[#008F25] text-white font-semibold text-xs rounded-xl shadow-2xs transition-all whitespace-nowrap shrink-0"
                 >
                   <Download className="w-4 h-4 shrink-0" />
-                  <span>Download Windows Installer (v1.4.2)</span>
+                  <span>Download Windows Installer (v1.4.3)</span>
                 </a>
                 <span className="text-[11px] text-slate-500">
                   Compatible with Windows 10 &amp; 11 (64-bit) · NSIS installer

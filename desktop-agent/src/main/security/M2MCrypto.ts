@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import path from 'path';
 
-export const EASYTOPRINT_AGENT_VERSION = '1.4.2';
+export const EASYTOPRINT_AGENT_VERSION = '1.4.3';
 
 export function getAgentUserAgent(version = EASYTOPRINT_AGENT_VERSION): string {
   return `EasyToPrint-Agent-Win64/v${version}`;

@@ -388,7 +388,7 @@ class SystemHealthManager {
       agentId,
       shopId,
       timestamp: health.timestamp,
-      agentVersion: `v1.4.2 (${health.agent.electronVersion})`,
+      agentVersion: `v1.4.3 (${health.agent.electronVersion})`,
       osVersion: `${health.os.platform} ${health.os.release} (${health.os.arch})`,
       cpu: {
         model: health.cpu.model,
