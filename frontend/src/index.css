@@ -480,6 +480,112 @@
   }
 }
 
+/* Branded EasyToPrint Loader Light / Dark / System Theme Tokens */
+.etp-loader-backdrop {
+  background-color: #F7F8F7;
+  color: #111111;
+}
+.etp-loader-grid {
+  background-image:
+    linear-gradient(to right, #E1E7E1 1px, transparent 1px),
+    linear-gradient(to bottom, #E1E7E1 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.etp-loader-card {
+  background-color: rgba(255, 255, 255, 0.94);
+  border: 1px solid #E1E7E1;
+}
+.etp-loader-emblem {
+  background-color: #F4FAF5;
+  border: 1px solid #CBEBD0;
+  color: #111111;
+}
+.etp-loader-sheet {
+  background-color: #FFFFFF;
+  border: 1px solid #D4DFD5;
+  color: #111111;
+}
+.etp-loader-title {
+  color: #111111;
+}
+.etp-loader-subtitle {
+  color: #646B65;
+}
+.etp-loader-track {
+  background-color: #E8F8EC;
+  border: 1px solid rgba(203, 235, 208, 0.7);
+}
+
+.dark .etp-loader-backdrop {
+  background-color: #0B1120;
+  color: #F1F5F9;
+}
+.dark .etp-loader-grid {
+  background-image:
+    linear-gradient(to right, #263244 1px, transparent 1px),
+    linear-gradient(to bottom, #263244 1px, transparent 1px);
+}
+.dark .etp-loader-card {
+  background-color: rgba(20, 30, 47, 0.94);
+  border-color: #263244;
+}
+.dark .etp-loader-emblem {
+  background-color: #0F172A;
+  border-color: #263244;
+  color: #F1F5F9;
+}
+.dark .etp-loader-sheet {
+  background-color: #141E2F;
+  border-color: #263244;
+  color: #F1F5F9;
+}
+.dark .etp-loader-title {
+  color: #F1F5F9;
+}
+.dark .etp-loader-subtitle {
+  color: #94A3B8;
+}
+.dark .etp-loader-track {
+  background-color: rgba(0, 179, 45, 0.14);
+  border-color: rgba(0, 179, 45, 0.25);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) .etp-loader-backdrop {
+    background-color: #0B1120;
+    color: #F1F5F9;
+  }
+  :root:not(.light) .etp-loader-grid {
+    background-image:
+      linear-gradient(to right, #263244 1px, transparent 1px),
+      linear-gradient(to bottom, #263244 1px, transparent 1px);
+  }
+  :root:not(.light) .etp-loader-card {
+    background-color: rgba(20, 30, 47, 0.94);
+    border-color: #263244;
+  }
+  :root:not(.light) .etp-loader-emblem {
+    background-color: #0F172A;
+    border-color: #263244;
+    color: #F1F5F9;
+  }
+  :root:not(.light) .etp-loader-sheet {
+    background-color: #141E2F;
+    border-color: #263244;
+    color: #F1F5F9;
+  }
+  :root:not(.light) .etp-loader-title {
+    color: #F1F5F9;
+  }
+  :root:not(.light) .etp-loader-subtitle {
+    color: #94A3B8;
+  }
+  :root:not(.light) .etp-loader-track {
+    background-color: rgba(0, 179, 45, 0.14);
+    border-color: rgba(0, 179, 45, 0.25);
+  }
+}
+
 .etp-sheet-feed {
   animation: etpSheetFeed 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }

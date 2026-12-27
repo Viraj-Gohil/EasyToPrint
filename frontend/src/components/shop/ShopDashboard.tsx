@@ -34,6 +34,7 @@ import {
   TableCell
 } from '../ui/Table';
 import { useQueueJobMotion } from '../../hooks/useQueueJobMotion';
+import { SkeletonMetricGrid } from '../common/EasyToPrintLoader';
 
 export const ShopDashboard: React.FC = () => {
   const {
@@ -44,7 +45,8 @@ export const ShopDashboard: React.FC = () => {
     navigate,
     updateJobStatus,
     showToast,
-    simulateCustomerPrintJob
+    simulateCustomerPrintJob,
+    isLoadingData
   } = useApp();
 
   const [copied, setCopied] = useState<boolean>(false);
@@ -389,6 +391,9 @@ export const ShopDashboard: React.FC = () => {
       )}
 
       {/* 3. KPI SUMMARY CARDS */}
+      {isLoadingData && shopJobs.length === 0 && shopPrinters.length === 0 ? (
+        <SkeletonMetricGrid count={4} />
+      ) : (
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
         {/* Today's Revenue */}
         <div className="bg-white p-4 rounded-xl border border-slate-200/90 shadow-2xs">
@@ -478,6 +483,7 @@ export const ShopDashboard: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
 
       {/* 4. COMPACT QUICK ACTIONS TOOLBAR */}
       <div className="bg-slate-50 border border-slate-200/90 rounded-xl p-3 sm:px-4 sm:py-3 flex flex-col sm:flex-row items-center justify-between gap-3">

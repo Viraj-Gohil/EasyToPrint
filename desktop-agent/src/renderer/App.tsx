@@ -505,10 +505,6 @@ export const App: React.FC = () => {
     const api = window.electronAgentAPI;
     if (!api) return { success: false, error: 'EasyToPrint Agent must run within the Electron desktop runtime.' };
     const result = await api.pairDevice(data);
-    if (result.success) {
-      // Delay state update briefly so the LoginScreen can display the successful connection card
-      await new Promise((resolve) => setTimeout(resolve, 1400));
-    }
     const [savedConfig, connection, savedMetrics] = await Promise.all([
       api.getConfig(),
       api.getStatus(),

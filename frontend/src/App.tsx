@@ -6,7 +6,7 @@ import { LandingPage } from './components/landing/LandingPage';
 import { ToastContainer } from './components/common/ToastContainer';
 import { SEOHead } from './components/common/SEOHead';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
-import { EasyToPrintLoader, TopRouteLoader } from './components/common/EasyToPrintLoader';
+import { EasyToPrintLoader, TopRouteLoader, DashboardSkeleton } from './components/common/EasyToPrintLoader';
 import { normalizePathname, getLegacyRedirectTarget } from './lib/seoConfig';
 import { FEATURE_LANDING_PAGE_MAP } from './lib/featurePagesData';
 import { ADMIN_BASE_PATH, ADMIN_LOGIN_PATH, ADMIN_DASHBOARD_PATH, isAdminRoutePath } from './lib/adminConfig';
@@ -720,6 +720,11 @@ const AppContent: React.FC = () => {
       ? '/shop/dashboard'
       : '/';
 
+  const isDashboardRoute =
+    currentPath.startsWith('/shop') ||
+    currentPath.startsWith('/admin') ||
+    currentPath === '/dashboard';
+
   return (
     <ErrorBoundary
       resetKey={currentPath}
@@ -734,7 +739,7 @@ const AppContent: React.FC = () => {
       </a>
       <SEOHead currentPath={currentPath} />
       <TopRouteLoader active={isLoadingData} routeKey={currentPath} />
-      <Suspense fallback={<TopRouteLoader active routeKey={currentPath} />}>
+      <Suspense fallback={isDashboardRoute ? <DashboardSkeleton /> : <TopRouteLoader active routeKey={currentPath} />}>
         <AppRouter />
         {isQrScannerOpen && (
           <QrScannerModal

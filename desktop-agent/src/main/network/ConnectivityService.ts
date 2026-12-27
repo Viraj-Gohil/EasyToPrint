@@ -384,7 +384,7 @@ export class ConnectivityService {
       phase: 'INITIALIZING',
       isChecking: true,
       progress: 14,
-      statusMessage: 'Initializing EasyToPrint...',
+      statusMessage: 'Starting EasyToPrint...',
       errorCode: null,
       errorMessage: null
     });
@@ -497,14 +497,14 @@ export class ConnectivityService {
       this.emit({
         isChecking: true,
         retryCount: isManualRetry ? this.state.retryCount + 1 : this.state.retryCount,
-        statusMessage: 'Checking your internet connection...'
+        statusMessage: 'Checking connection...'
       });
     } else {
       this.emit({
         phase: 'CHECKING_INTERNET',
         isChecking: true,
         progress: 34,
-        statusMessage: 'Checking your internet connection...',
+        statusMessage: 'Checking connection...',
         errorCode: null,
         errorMessage: null
       });
@@ -532,7 +532,7 @@ export class ConnectivityService {
       backendVerified: false,
       isChecking: true,
       progress: 64,
-      statusMessage: 'Verifying secure connection...',
+      statusMessage: 'Checking connection...',
       errorCode: null,
       errorMessage: null,
       lastCheckedAt: new Date().toISOString()
@@ -560,7 +560,7 @@ export class ConnectivityService {
       backendVerified: true,
       isChecking: true,
       progress: 80,
-      statusMessage: 'Preparing your workspace...',
+      statusMessage: 'Preparing dashboard...',
       errorCode: null,
       errorMessage: null,
       lastCheckedAt: new Date().toISOString(),

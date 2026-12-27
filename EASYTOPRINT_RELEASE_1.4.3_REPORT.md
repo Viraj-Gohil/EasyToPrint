@@ -44,6 +44,8 @@
 - `desktop-agent/src/main/security/M2MCrypto.ts`
 - `desktop-agent/src/main/storage/LocalDataVault.ts` (`clearCredentials` preserving device identity, printers, and theme)
 - `backend/src/database/paymentStorage.ts` (`pairPrintAgent` distinguishing session disconnect from token regeneration)
+- `desktop-agent/src/main/network/ConnectivityService.ts` & `desktop-agent/src/renderer/components/StartupLoaderScreen.tsx` (unified Apple-inspired loading messages without fake percentage readout)
+- `frontend/src/components/common/EasyToPrintLoader.tsx`, `frontend/src/index.css`, `frontend/src/App.tsx`, `frontend/src/components/shop/ShopDashboard.tsx` (theme-aware Light/Dark/System loaders and dashboard skeletons)
 - `backend/tests/agent-token-auth.test.ts` (login → logout → re-login, remote disconnect, token rotation regression tests)
 - `desktop-agent/src/renderer/components/AboutView.tsx`
 - `desktop-agent/tests/productionAudit.test.ts`
@@ -93,9 +95,9 @@
 ## 6. Installer Artifact Details
 
 - **Path:** `E:\easytoprint\EasyToPrint\desktop-agent\release\EasyToPrint-Setup-1.4.3.exe`
-- **Size:** `106,254,881` bytes
-- **Built:** `2026-12-27 13:25:53`
-- **SHA-256:** `41E6F4BB246376AF7707A08894A880012CDD84ADF80CCA5627CDCF7211E0EF8D`
+- **Size:** `106,254,070` bytes
+- **Built:** `2026-12-27 14:19:29`
+- **SHA-256:** `0694C17E250F0A62155D990513164AEBE736A3A92A1B9A6BEC56C48D0572540F`
 - **Packaged Resources Verified (`release\win-unpacked\resources\`):**
   - `app.asar` (`50,602,795` bytes)
   - `app.asar.unpacked\node_modules\@napi-rs`

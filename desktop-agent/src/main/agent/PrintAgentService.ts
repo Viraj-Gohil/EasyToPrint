@@ -114,7 +114,7 @@ export class PrintAgentService {
       return;
     }
 
-    reportProgress?.(86, 'Preparing your workspace...');
+    reportProgress?.(84, 'Verifying shop credentials...');
     const config = localVault.getConfig();
     this.apiClient.updateConfig(config);
     if (!config.serverUrl || !config.shopId || !config.agentId || !config.authToken) {
@@ -123,7 +123,6 @@ export class PrintAgentService {
     }
 
     logger.info('NETWORK', 'Internet restored. Revalidating backend connection and resuming synchronization...');
-    reportProgress?.(92, 'Almost ready...');
     const hb = await this.triggerHeartbeat();
     if (
       hb.status === 'REVOKED' ||
@@ -133,9 +132,11 @@ export class PrintAgentService {
     ) {
       return;
     }
+    reportProgress?.(94, 'Synchronizing your shop...');
     await this.pollPendingJobs();
     void outboxManager.flush();
     this.startBackgroundLoops();
+    reportProgress?.(100, 'Preparing dashboard...');
   }
 
   public setOnJobUpdateListener(listener: (job: PrintJobItem) => void): void {
@@ -297,10 +298,11 @@ export class PrintAgentService {
     logger.info('AGENT', 'Starting EasyToPrint Windows Desktop Agent Service...');
 
     // 1. Crash recovery audit
-    reportProgress?.(82, 'Preparing your workspace...');
+    reportProgress?.(60, 'Starting EasyToPrint...');
     CrashRecoveryManager.performStartupRecovery();
 
     // 2. Discover local printers automatically on app startup with initial reconciliation
+    reportProgress?.(70, 'Detecting printers...');
     try {
       this.pendingReconciliation = true;
       await this.rescanPrinters(true);
@@ -316,8 +318,8 @@ export class PrintAgentService {
       return;
     }
 
-    // 3. Initial heartbeat & sync
-    reportProgress?.(90, 'Almost ready...');
+    // 3. Initial heartbeat & credential verification
+    reportProgress?.(82, 'Verifying shop credentials...');
     const hb = await this.triggerHeartbeat();
     if (
       hb.status === 'REVOKED' ||
@@ -328,11 +330,13 @@ export class PrintAgentService {
       return;
     }
 
-    // 4. Initial job poll
+    // 4. Initial job poll & shop synchronization
+    reportProgress?.(92, 'Synchronizing your shop...');
     await this.pollPendingJobs();
 
     // 5. Start background periodic loops
     this.startBackgroundLoops();
+    reportProgress?.(100, 'Preparing dashboard...');
   }
 
   public stop(options?: { clearWindow?: boolean }): void {

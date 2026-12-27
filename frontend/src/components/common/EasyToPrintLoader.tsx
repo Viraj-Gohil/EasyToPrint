@@ -9,14 +9,13 @@ interface EasyToPrintLoaderProps {
 }
 
 /**
- * Creative, print-domain-authentic EasyToPrint loader:
- * Renders a sleek print-head housing, an animated emerging document sheet
- * with progressive printed lines, a precision #00B32D laser sweep, and a smooth progress bar.
+ * Minimal, Apple-inspired EasyToPrint loader supporting Light, Dark, and System themes
+ * via semantic CSS classes in index.css, with GPU-friendly animations and reduced-motion support.
  */
 export const EasyToPrintLoader: React.FC<EasyToPrintLoaderProps> = ({
   variant = 'fullscreen',
   title = 'EasyToPrint',
-  subtitle = 'Preparing your print workspace...',
+  subtitle = 'Preparing your workspace...',
   showProgressBar = true,
   className = ''
 }) => {
@@ -25,37 +24,31 @@ export const EasyToPrintLoader: React.FC<EasyToPrintLoaderProps> = ({
 
   const emblem = (
     <div className="relative flex flex-col items-center select-none" aria-hidden="true">
-      {/* Subtle outer precision halo */}
-      <div className="relative w-20 h-20 rounded-2xl bg-[#F4FAF5] border border-[#CBEBD0] flex flex-col items-center justify-start pt-2.5 overflow-hidden shadow-xs">
+      <div className="etp-loader-emblem relative w-16 h-16 rounded-2xl flex flex-col items-center justify-start pt-2 overflow-hidden shadow-xs">
         {/* Top Printer Housing Bar */}
-        <div className="w-13 h-3.5 rounded-md bg-[#111111] flex items-center justify-between px-1.5 z-10 shadow-2xs">
-          <span className="w-4 h-0.5 rounded-full bg-white/40" />
+        <div className="w-10 h-3 rounded-md bg-[#111111] dark:bg-[#0F172A] flex items-center justify-between px-1.5 z-10 shadow-2xs border border-white/10">
+          <span className="w-3 h-0.5 rounded-full bg-white/40" />
           <span className="w-1.5 h-1.5 rounded-full bg-[#00B32D]" />
         </div>
 
         {/* Printer Feed Slot */}
-        <div className="w-10 h-1 bg-[#1F2937] rounded-b-sm z-10" />
+        <div className="w-8 h-1 bg-[#1F2937] rounded-b-sm z-10" />
 
         {/* Emerging Printed Sheet */}
-        <div className="relative w-9 h-11 -mt-0.5 rounded-b-md bg-white border border-[#D4DFD5] shadow-sm px-1.5 pt-2 pb-1.5 flex flex-col gap-1 etp-sheet-feed">
-          {/* Printed Document Lines */}
+        <div className="etp-loader-sheet relative w-7 h-9 -mt-0.5 rounded-b-md px-1 pt-1.5 pb-1 flex flex-col gap-1 etp-sheet-feed">
           <span className="block h-1 w-full rounded-full bg-[#00B32D] etp-line-reveal" />
           <span
-            className="block h-1 w-4/5 rounded-full bg-[#111111]/75 etp-line-reveal"
+            className="block h-1 w-4/5 rounded-full bg-current opacity-60 etp-line-reveal"
             style={{ animationDelay: '0.12s' }}
           />
           <span
-            className="block h-1 w-full rounded-full bg-[#111111]/35 etp-line-reveal"
+            className="block h-1 w-full rounded-full bg-current opacity-30 etp-line-reveal"
             style={{ animationDelay: '0.24s' }}
-          />
-          <span
-            className="block h-1 w-3/5 rounded-full bg-[#00B32D]/60 etp-line-reveal"
-            style={{ animationDelay: '0.36s' }}
           />
         </div>
 
         {/* Precision Laser Scan Beam */}
-        <div className="absolute inset-x-3 top-6 h-0.5 rounded-full bg-[#00B32D] shadow-[0_0_8px_2px_rgba(0,179,45,0.55)] etp-laser-beam pointer-events-none z-20" />
+        <div className="absolute inset-x-2.5 top-5 h-0.5 rounded-full bg-[#00B32D] shadow-[0_0_8px_2px_rgba(0,179,45,0.45)] etp-laser-beam pointer-events-none z-20" />
       </div>
     </div>
   );
@@ -65,16 +58,16 @@ export const EasyToPrintLoader: React.FC<EasyToPrintLoaderProps> = ({
       <div
         role="status"
         aria-live="polite"
-        className={`flex flex-col items-center justify-center py-6 px-4 text-center font-['Manrope',sans-serif] ${className}`}
+        className={`flex flex-col items-center justify-center py-6 px-4 text-center ${className}`}
       >
         {emblem}
-        <div className="mt-4 space-y-1 max-w-xs">
-          <p className="text-sm font-bold text-[#111111] tracking-tight">{title}</p>
-          {subtitle && <p className="text-xs text-[#646B65]">{subtitle}</p>}
+        <div className="mt-3.5 space-y-1 max-w-xs">
+          <p className="etp-loader-title text-sm font-bold tracking-tight">{title}</p>
+          {subtitle && <p className="etp-loader-subtitle text-xs">{subtitle}</p>}
         </div>
         {showProgressBar && (
-          <div className="mt-3.5 w-36 h-1 rounded-full bg-[#E8F8EC] overflow-hidden border border-[#CBEBD0]/60">
-            <div className="h-full w-2/5 rounded-full bg-linear-to-r from-[#008F25] via-[#00B32D] to-[#22C55E] etp-progress-sweep" />
+          <div className="etp-loader-track mt-3.5 w-36 h-1 rounded-full overflow-hidden">
+            <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-[#008F25] via-[#00B32D] to-[#22C55E] etp-progress-sweep" />
           </div>
         )}
       </div>
@@ -82,12 +75,11 @@ export const EasyToPrintLoader: React.FC<EasyToPrintLoaderProps> = ({
   }
 
   const cardContent = (
-    <div className="relative bg-white/95 backdrop-blur-md px-8 py-7 rounded-2xl border border-[#E1E7E1] shadow-xl flex flex-col items-center text-center max-w-xs w-full">
+    <div className="etp-loader-card relative backdrop-blur-md px-8 py-7 rounded-2xl shadow-xl flex flex-col items-center text-center max-w-xs w-full">
       {emblem}
 
-      {/* Brand Wordmark & Status */}
       <div className="mt-5 space-y-1">
-        <div className="text-lg font-extrabold tracking-tight text-[#111111]">
+        <div className="etp-loader-title text-lg font-extrabold tracking-tight">
           {title === 'EasyToPrint' ? (
             <>
               Easy<span className="text-[#00B32D]">To</span>Print
@@ -97,14 +89,13 @@ export const EasyToPrintLoader: React.FC<EasyToPrintLoaderProps> = ({
           )}
         </div>
         {subtitle && (
-          <p className="text-xs font-medium text-[#646B65] leading-relaxed">{subtitle}</p>
+          <p className="etp-loader-subtitle text-xs font-medium leading-relaxed">{subtitle}</p>
         )}
       </div>
 
-      {/* Sleek Sweeping Progress Track */}
       {showProgressBar && (
-        <div className="mt-5 w-full h-1.5 rounded-full bg-[#E8F8EC] overflow-hidden border border-[#CBEBD0]/60">
-          <div className="h-full w-2/5 rounded-full bg-linear-to-r from-[#008F25] via-[#00B32D] to-[#22C55E] etp-progress-sweep" />
+        <div className="etp-loader-track mt-5 w-full h-1.5 rounded-full overflow-hidden">
+          <div className="h-full w-2/5 rounded-full bg-gradient-to-r from-[#008F25] via-[#00B32D] to-[#22C55E] etp-progress-sweep" />
         </div>
       )}
     </div>
@@ -115,7 +106,7 @@ export const EasyToPrintLoader: React.FC<EasyToPrintLoaderProps> = ({
       <div
         role="status"
         aria-live="polite"
-        className={`flex items-center justify-center p-4 font-['Manrope',sans-serif] ${className}`}
+        className={`flex items-center justify-center p-4 ${className}`}
       >
         {cardContent}
       </div>
@@ -127,18 +118,11 @@ export const EasyToPrintLoader: React.FC<EasyToPrintLoaderProps> = ({
       role="status"
       aria-live="polite"
       aria-label={title}
-      className={`fixed inset-0 z-[100] bg-[#F7F8F7] flex flex-col items-center justify-center p-4 font-['Manrope',sans-serif] ${className}`}
+      className={`etp-loader-backdrop fixed inset-0 z-[100] flex flex-col items-center justify-center p-4 ${className}`}
     >
-      {/* Subtle Blueprint Grid Background matching EasyToPrint aesthetic */}
       <div
-        className="absolute inset-0 pointer-events-none opacity-45"
-        style={{
-          backgroundImage: `
-            linear-gradient(to right, #E1E7E1 1px, transparent 1px),
-            linear-gradient(to bottom, #E1E7E1 1px, transparent 1px)
-          `,
-          backgroundSize: '24px 24px'
-        }}
+        aria-hidden="true"
+        className="etp-loader-grid absolute inset-0 pointer-events-none opacity-40"
       />
       <div className="relative z-10 w-full flex justify-center">{cardContent}</div>
     </div>
@@ -151,7 +135,8 @@ interface TopRouteLoaderProps {
 }
 
 /**
- * Sleek top-edge progress bar that sweeps across smoothly on route changes and background fetches.
+ * Sleek top-edge progress bar for route changes and active fetches.
+ * Never triggers a full-screen overlay or flickers on background polling.
  */
 export const TopRouteLoader: React.FC<TopRouteLoaderProps> = ({ active = false, routeKey }) => {
   const [navigating, setNavigating] = useState(false);
@@ -160,7 +145,7 @@ export const TopRouteLoader: React.FC<TopRouteLoaderProps> = ({ active = false, 
     setNavigating(true);
     const timer = window.setTimeout(() => {
       setNavigating(false);
-    }, 360);
+    }, 220);
     return () => window.clearTimeout(timer);
   }, [routeKey]);
 
@@ -169,9 +154,91 @@ export const TopRouteLoader: React.FC<TopRouteLoaderProps> = ({ active = false, 
   return isVisible ? (
     <div
       aria-hidden="true"
-      className="fixed top-0 left-0 right-0 z-[90] h-[3px] bg-[#E8F8EC]/80 pointer-events-none overflow-hidden transition-opacity duration-150"
+      className="fixed top-0 left-0 right-0 z-[120] h-[2.5px] bg-transparent pointer-events-none overflow-hidden"
     >
-      <div className="h-full w-1/3 rounded-r-full bg-linear-to-r from-[#008F25] via-[#00B32D] to-[#4ADE80] shadow-[0_0_8px_rgba(0,179,45,0.6)] etp-progress-sweep" />
+      <div className="h-full w-2/5 bg-gradient-to-r from-[#008F25] via-[#00B32D] to-[#22C55E] shadow-[0_0_8px_rgba(0,179,45,0.45)] etp-progress-sweep" />
     </div>
   ) : null;
 };
+
+export const InlineButtonLoader: React.FC<{ label?: string; className?: string }> = ({
+  label,
+  className = ''
+}) => (
+  <span className={`inline-flex items-center gap-2 ${className}`} role="status" aria-live="polite">
+    <span
+      aria-hidden="true"
+      className="w-3.5 h-3.5 rounded-full border-2 border-current border-t-transparent animate-spin shrink-0"
+    />
+    {label ? <span>{label}</span> : null}
+  </span>
+);
+
+export const SkeletonBlock: React.FC<{ className?: string }> = ({ className = 'h-4 w-full' }) => (
+  <div
+    aria-hidden="true"
+    className={`rounded-lg bg-slate-200/75 dark:bg-slate-700/50 animate-pulse ${className}`}
+  />
+);
+
+export const SkeletonMetricGrid: React.FC<{ count?: number; className?: string }> = ({
+  count = 4,
+  className = ''
+}) => (
+  <div
+    aria-hidden="true"
+    className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-${Math.min(count, 4)} gap-4 ${className}`}
+  >
+    {Array.from({ length: count }).map((_, idx) => (
+      <div
+        key={idx}
+        className="rounded-2xl border border-[#E1E7E1] dark:border-[#263244] bg-white dark:bg-[#141E2F] p-5 space-y-3 shadow-2xs"
+      >
+        <div className="flex items-center justify-between">
+          <SkeletonBlock className="h-3.5 w-24" />
+          <SkeletonBlock className="h-8 w-8 rounded-xl" />
+        </div>
+        <SkeletonBlock className="h-7 w-20" />
+        <SkeletonBlock className="h-3 w-32" />
+      </div>
+    ))}
+  </div>
+);
+
+export const SkeletonTableRows: React.FC<{ rows?: number; cols?: number }> = ({
+  rows = 4,
+  cols = 5
+}) => (
+  <>
+    {Array.from({ length: rows }).map((_, rIdx) => (
+      <tr key={rIdx} aria-hidden="true" className="border-b border-slate-100 dark:border-slate-800/70">
+        {Array.from({ length: cols }).map((__, cIdx) => (
+          <td key={cIdx} className="py-3.5 px-4">
+            <SkeletonBlock className={`h-4 ${cIdx === 0 ? 'w-32' : cIdx === cols - 1 ? 'w-16 ml-auto' : 'w-20'}`} />
+          </td>
+        ))}
+      </tr>
+    ))}
+  </>
+);
+
+export const DashboardSkeleton: React.FC<{ title?: string }> = ({ title = 'Loading dashboard...' }) => (
+  <div role="status" aria-live="polite" aria-label={title} className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+    <div className="flex items-center justify-between gap-4">
+      <div className="space-y-2">
+        <SkeletonBlock className="h-6 w-48" />
+        <SkeletonBlock className="h-3.5 w-72" />
+      </div>
+      <SkeletonBlock className="h-9 w-28 rounded-xl" />
+    </div>
+    <SkeletonMetricGrid count={4} />
+    <div className="rounded-2xl border border-[#E1E7E1] dark:border-[#263244] bg-white dark:bg-[#141E2F] p-5 space-y-4">
+      <SkeletonBlock className="h-5 w-40" />
+      <div className="space-y-3">
+        <SkeletonBlock className="h-10 w-full" />
+        <SkeletonBlock className="h-10 w-full" />
+        <SkeletonBlock className="h-10 w-full" />
+      </div>
+    </div>
+  </div>
+);

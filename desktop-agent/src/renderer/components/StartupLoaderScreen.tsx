@@ -37,8 +37,8 @@ export const StartupLoaderScreen: React.FC<StartupLoaderScreenProps> = ({
 }) => {
   const progress = isCompleting ? 100 : Math.max(8, Math.min(100, snapshot.progress || 12));
   const statusText = isCompleting
-    ? 'Almost ready...'
-    : snapshot.statusMessage || 'Initializing EasyToPrint...';
+    ? 'Preparing dashboard...'
+    : snapshot.statusMessage || 'Starting EasyToPrint...';
   const steps = resolveStepStates(snapshot.phase, isCompleting);
 
   return (
@@ -113,12 +113,9 @@ export const StartupLoaderScreen: React.FC<StartupLoaderScreenProps> = ({
             )}
           </div>
 
-          {/* Dynamic Status Message & Tabular Percentage */}
-          <div className="mt-3.5 flex items-center justify-between gap-3 text-[13px]">
+          {/* Dynamic Status Message (no fake percentage) */}
+          <div className="mt-3.5 flex items-center justify-center text-[13px]">
             <span className="font-semibold text-[var(--text-primary)] truncate">{statusText}</span>
-            <span className="font-mono text-[12px] font-semibold text-[#00B32D] tabular-nums shrink-0">
-              {progress}%
-            </span>
           </div>
         </div>
 
