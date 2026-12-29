@@ -75,21 +75,51 @@ export const ShopSettings: React.FC = () => {
   // Mode switch confirmation modal
   const [pendingModeSwitch, setPendingModeSwitch] = useState<'test' | 'live' | null>(null);
 
-  // Shop Profile form state
+  // Shop Profile form state (safely normalize nullable/undefined fields from database)
   const [profileForm, setProfileForm] = useState({
-    name: activeShop.name,
-    slug: activeShop.slug,
-    phone: activeShop.ownerPhone,
-    email: activeShop.ownerEmail,
-    address: activeShop.address,
-    city: activeShop.city,
-    businessHours: activeShop.businessHours,
-    primaryColor: activeShop.primaryColor
+    name: String(activeShop.name ?? ''),
+    slug: String(activeShop.slug ?? ''),
+    phone: String(activeShop.ownerPhone ?? ''),
+    email: String(activeShop.ownerEmail ?? ''),
+    address: String(activeShop.address ?? ''),
+    city: String(activeShop.city ?? ''),
+    businessHours: String(activeShop.businessHours ?? ''),
+    primaryColor: String(activeShop.primaryColor ?? '#00B32D')
   });
   const [profileErrors, setProfileErrors] = useState<Record<string, string>>({});
+  const [profileServerError, setProfileServerError] = useState<string | null>(null);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [isTogglingOpen, setIsTogglingOpen] = useState(false);
   const [profileSaved, setProfileSaved] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedSlugUrl, setCopiedSlugUrl] = useState(false);
+
+  const hasUnsavedProfileChanges =
+    profileForm.name !== String(activeShop.name ?? '') ||
+    profileForm.phone !== String(activeShop.ownerPhone ?? '') ||
+    profileForm.email !== String(activeShop.ownerEmail ?? '') ||
+    profileForm.address !== String(activeShop.address ?? '') ||
+    profileForm.businessHours !== String(activeShop.businessHours ?? '');
+
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (hasUnsavedProfileChanges) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasUnsavedProfileChanges]);
+
+  const handleSelectSettingsTab = (nextTab: SettingsTab) => {
+    if (nextTab === activeTab) return;
+    if (activeTab === 'profile' && hasUnsavedProfileChanges) {
+      const proceed = window.confirm('You have unsaved Business Profile changes. Discard them and switch tabs?');
+      if (!proceed) return;
+    }
+    setActiveTab(nextTab);
+  };
 
   // Document retention state
   const [autoDeleteEnabled, setAutoDeleteEnabled] = useState(true);
@@ -117,6 +147,7 @@ export const ShopSettings: React.FC = () => {
 
   const handleSaveRetention = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingRetention) return;
     setIsSavingRetention(true);
     setRetentionSaved(false);
     try {
@@ -172,16 +203,26 @@ export const ShopSettings: React.FC = () => {
   // Keep profile form in sync if activeShop changes
   useEffect(() => {
     setProfileForm({
-      name: activeShop.name,
-      slug: activeShop.slug,
-      phone: activeShop.ownerPhone,
-      email: activeShop.ownerEmail,
-      address: activeShop.address,
-      city: activeShop.city,
-      businessHours: activeShop.businessHours,
-      primaryColor: activeShop.primaryColor
+      name: String(activeShop.name ?? ''),
+      slug: String(activeShop.slug ?? ''),
+      phone: String(activeShop.ownerPhone ?? ''),
+      email: String(activeShop.ownerEmail ?? ''),
+      address: String(activeShop.address ?? ''),
+      city: String(activeShop.city ?? ''),
+      businessHours: String(activeShop.businessHours ?? ''),
+      primaryColor: String(activeShop.primaryColor ?? '#00B32D')
     });
-  }, [activeShop.id, activeShop.name, activeShop.slug, activeShop.ownerPhone, activeShop.ownerEmail]);
+  }, [
+    activeShop.id,
+    activeShop.name,
+    activeShop.slug,
+    activeShop.ownerPhone,
+    activeShop.ownerEmail,
+    activeShop.address,
+    activeShop.city,
+    activeShop.businessHours,
+    activeShop.primaryColor
+  ]);
 
   // Copy Storefront URL helper
   const handleCopyStorefrontUrl = () => {
@@ -195,7 +236,7 @@ export const ShopSettings: React.FC = () => {
 
   // Auto-slugify shop name
   const handleAutoSlug = () => {
-    const generated = profileForm.name
+    const generated = String(profileForm.name ?? '')
       .toLowerCase()
       .trim()
       .replace(/[^a-z0-9]+/g, '-')
@@ -371,49 +412,68 @@ export const ShopSettings: React.FC = () => {
   // Save Shop Profile
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingProfile) return;
+
+    const safeTrim = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+    const cleanName = safeTrim(profileForm.name);
+    const cleanPhone = safeTrim(profileForm.phone);
+    const cleanEmail = safeTrim(profileForm.email).toLowerCase();
+    const cleanAddress = safeTrim(profileForm.address);
+    const cleanBusinessHours = safeTrim(profileForm.businessHours);
+    const cleanPrimaryColor = safeTrim(profileForm.primaryColor);
+
     const errors: Record<string, string> = {};
 
-    const nameCheck = validateShopName(profileForm.name);
-    if (!nameCheck.isValid) errors.name = nameCheck.error || 'Invalid shop name.';
+    const nameCheck = validateShopName(cleanName);
+    if (!nameCheck.isValid) errors.name = nameCheck.error || 'Shop Name is required.';
 
-    const slugClean = profileForm.slug.trim().toLowerCase();
-    if (!slugClean || slugClean.length < 3) {
-      errors.slug = 'Slug must be at least 3 characters.';
-    } else if (!/^[a-z0-9-]+$/.test(slugClean)) {
-      errors.slug = 'Slug can only contain lowercase letters, numbers, and hyphens.';
-    }
+    const emailCheck = validateEmail(cleanEmail);
+    if (!emailCheck.isValid) errors.email = emailCheck.error || 'Invalid Owner Email address.';
 
-    const emailCheck = validateEmail(profileForm.email);
-    if (!emailCheck.isValid) errors.email = emailCheck.error || 'Invalid email address.';
-
-    const phoneCheck = validatePhone(profileForm.phone, false);
-    if (!phoneCheck.isValid) errors.phone = phoneCheck.error || 'Invalid 10-digit mobile number.';
+    const phoneCheck = validatePhone(cleanPhone, true);
+    if (!phoneCheck.isValid) errors.phone = phoneCheck.error || 'Invalid 10-digit Owner Mobile Phone.';
 
     if (Object.keys(errors).length > 0) {
       setProfileErrors(errors);
+      setProfileServerError(null);
       return;
     }
 
     setProfileErrors({});
+    setProfileServerError(null);
+    setProfileSaved(false);
     setIsSavingProfile(true);
 
     try {
-      updateShopProfile(activeShop.id, {
-        name: profileForm.name.trim(),
-        slug: slugClean,
-        ownerPhone: profileForm.phone.trim(),
-        ownerEmail: profileForm.email.trim(),
-        address: profileForm.address.trim(),
-        city: profileForm.city.trim(),
-        businessHours: profileForm.businessHours.trim(),
-        primaryColor: profileForm.primaryColor
-      });
+      const updates: Record<string, string> = {
+        name: cleanName,
+        ownerPhone: cleanPhone,
+        ownerEmail: cleanEmail,
+        address: cleanAddress,
+        businessHours: cleanBusinessHours
+      };
+      if (cleanPrimaryColor) {
+        updates.primaryColor = cleanPrimaryColor;
+      }
+
+      const result = await updateShopProfile(activeShop.id, updates);
+      if (!result.success) {
+        if (result.fieldErrors) {
+          setProfileErrors(result.fieldErrors);
+        }
+        const errMsg = result.error || 'Could not save shop profile.';
+        setProfileServerError(errMsg);
+        showToast('Save Failed', errMsg, 'error');
+        return;
+      }
 
       setProfileSaved(true);
       showToast('Profile Saved', 'Shop details updated successfully.', 'success', 3000);
       setTimeout(() => setProfileSaved(false), 3000);
     } catch (err: any) {
-      showToast('Save Failed', err?.message || 'Could not save shop profile.', 'error');
+      const errMsg = err?.message || 'Could not save shop profile.';
+      setProfileServerError(errMsg);
+      showToast('Save Failed', errMsg, 'error');
     } finally {
       setIsSavingProfile(false);
     }
@@ -463,14 +523,14 @@ export const ShopSettings: React.FC = () => {
       </div>
 
       {/* 2. NAVIGATION TABS */}
-      <div className="flex border-b border-slate-200 gap-1">
+      <div className="flex border-b border-[#E1E7E1] gap-1 overflow-x-auto no-scrollbar">
         <button
           type="button"
-          onClick={() => setActiveTab('general')}
-          className={`px-4 py-2 text-xs font-semibold rounded-t-lg transition-colors flex items-center gap-2 cursor-pointer border-b-2 -mb-px ${
+          onClick={() => handleSelectSettingsTab('general')}
+          className={`px-3.5 py-2 text-xs font-semibold rounded-t-lg transition-colors flex items-center gap-2 cursor-pointer border-b-2 -mb-px whitespace-nowrap shrink-0 ${
             activeTab === 'general'
-              ? 'border-blue-600 text-blue-600 bg-blue-50/40'
-              : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              ? 'border-[#00B32D] text-[#008F25] bg-[#E8F8EC]/60'
+              : 'border-transparent text-[#646B65] hover:text-[#111111] hover:bg-[#F7F8F7]'
           }`}
         >
           <Sliders className="w-3.5 h-3.5" />
@@ -479,11 +539,11 @@ export const ShopSettings: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setActiveTab('gateway')}
-          className={`px-4 py-2 text-xs font-semibold rounded-t-lg transition-colors flex items-center gap-2 cursor-pointer border-b-2 -mb-px ${
+          onClick={() => handleSelectSettingsTab('gateway')}
+          className={`px-3.5 py-2 text-xs font-semibold rounded-t-lg transition-colors flex items-center gap-2 cursor-pointer border-b-2 -mb-px whitespace-nowrap shrink-0 ${
             activeTab === 'gateway'
-              ? 'border-blue-600 text-blue-600 bg-blue-50/40'
-              : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              ? 'border-[#00B32D] text-[#008F25] bg-[#E8F8EC]/60'
+              : 'border-transparent text-[#646B65] hover:text-[#111111] hover:bg-[#F7F8F7]'
           }`}
         >
           <CreditCard className="w-3.5 h-3.5" />
@@ -495,11 +555,11 @@ export const ShopSettings: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setActiveTab('profile')}
-          className={`px-4 py-2 text-xs font-semibold rounded-t-lg transition-colors flex items-center gap-2 cursor-pointer border-b-2 -mb-px ${
+          onClick={() => handleSelectSettingsTab('profile')}
+          className={`px-3.5 py-2 text-xs font-semibold rounded-t-lg transition-colors flex items-center gap-2 cursor-pointer border-b-2 -mb-px whitespace-nowrap shrink-0 ${
             activeTab === 'profile'
-              ? 'border-blue-600 text-blue-600 bg-blue-50/40'
-              : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              ? 'border-[#00B32D] text-[#008F25] bg-[#E8F8EC]/60'
+              : 'border-transparent text-[#646B65] hover:text-[#111111] hover:bg-[#F7F8F7]'
           }`}
         >
           <Building2 className="w-3.5 h-3.5" />
@@ -508,11 +568,11 @@ export const ShopSettings: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setActiveTab('retention')}
-          className={`px-4 py-2 text-xs font-semibold rounded-t-lg transition-colors flex items-center gap-2 cursor-pointer border-b-2 -mb-px ${
+          onClick={() => handleSelectSettingsTab('retention')}
+          className={`px-3.5 py-2 text-xs font-semibold rounded-t-lg transition-colors flex items-center gap-2 cursor-pointer border-b-2 -mb-px whitespace-nowrap shrink-0 ${
             activeTab === 'retention'
-              ? 'border-blue-600 text-blue-600 bg-blue-50/40'
-              : 'border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              ? 'border-[#00B32D] text-[#008F25] bg-[#E8F8EC]/60'
+              : 'border-transparent text-[#646B65] hover:text-[#111111] hover:bg-[#F7F8F7]'
           }`}
         >
           <Clock className="w-3.5 h-3.5" />
@@ -544,14 +604,25 @@ export const ShopSettings: React.FC = () => {
                 <Button
                   variant={activeShop.isOpen ? 'soft' : 'outline'}
                   size="sm"
-                  onClick={() => {
+                  disabled={isTogglingOpen}
+                  onClick={async () => {
+                    if (isTogglingOpen) return;
+                    setIsTogglingOpen(true);
                     const nextOpen = !activeShop.isOpen;
-                    updateShopProfile(activeShop.id, { isOpen: nextOpen });
-                    showToast(
-                      nextOpen ? 'Shop Opened' : 'Shop Closed',
-                      nextOpen ? 'Customers can now submit online print orders.' : 'Counter ordering portal is currently paused.',
-                      nextOpen ? 'success' : 'info'
-                    );
+                    try {
+                      const res = await updateShopProfile(activeShop.id, { isOpen: nextOpen });
+                      if (res.success) {
+                        showToast(
+                          nextOpen ? 'Shop Opened' : 'Shop Closed',
+                          nextOpen ? 'Customers can now submit online print orders.' : 'Counter ordering portal is currently paused.',
+                          nextOpen ? 'success' : 'info'
+                        );
+                      } else {
+                        showToast('Update Failed', res.error || 'Could not update shop status.', 'error');
+                      }
+                    } finally {
+                      setIsTogglingOpen(false);
+                    }
                   }}
                   className="gap-1.5"
                 >
@@ -953,21 +1024,33 @@ export const ShopSettings: React.FC = () => {
 
       {/* TAB 3: BUSINESS PROFILE */}
       {activeTab === 'profile' && (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
-          <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/40">
+        <div className="bg-white rounded-2xl border border-[#E1E7E1] shadow-2xs overflow-hidden">
+          <div className="p-4 sm:p-5 border-b border-[#E1E7E1] flex items-center justify-between gap-3 bg-[#F7F8F7]/60">
             <div>
-              <h2 className="text-sm font-bold text-slate-900">Shop Profile &amp; Business Details</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <h2 className="text-sm font-bold text-[#111111]">Shop Profile &amp; Business Details</h2>
+              <p className="text-xs text-[#646B65] mt-0.5">
                 Customize shop information displayed on customer QR ordering portals and order receipts.
               </p>
             </div>
+            {hasUnsavedProfileChanges && (
+              <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 shrink-0">
+                Unsaved changes
+              </span>
+            )}
           </div>
 
-          <form onSubmit={handleSaveProfile} className="p-5 space-y-5">
+          <form onSubmit={handleSaveProfile} className="p-4 sm:p-5 space-y-4">
             {profileSaved && (
               <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                 <span>Shop profile details updated successfully.</span>
+              </div>
+            )}
+
+            {profileServerError && (
+              <div role="alert" className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                <span>{profileServerError}</span>
               </div>
             )}
 
@@ -1007,20 +1090,40 @@ export const ShopSettings: React.FC = () => {
                     Permanent Identifier
                   </span>
                 </label>
-                <div className="relative">
-                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400 text-xs font-mono">
-                    /s/
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400 text-xs font-mono">
+                      /s/
+                    </div>
+                    <input
+                      type="text"
+                      readOnly
+                      disabled
+                      value={profileForm.slug}
+                      className="w-full pl-8 pr-3 py-2 bg-slate-100 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-700 cursor-not-allowed select-all"
+                    />
                   </div>
-                  <input
-                    type="text"
-                    readOnly
-                    disabled
-                    value={profileForm.slug}
-                    className="w-full pl-8 pr-3 py-2 bg-slate-100 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-700 cursor-not-allowed select-all"
-                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => {
+                      const url = buildShopPortalUrl(profileForm.slug);
+                      navigator.clipboard?.writeText(url).then(() => {
+                        setCopiedSlugUrl(true);
+                        showToast('URL Copied', 'Customer portal URL copied to clipboard.', 'info', 2500);
+                        setTimeout(() => setCopiedSlugUrl(false), 2200);
+                      });
+                    }}
+                    className="shrink-0 gap-1"
+                    title="Copy Public Storefront URL"
+                  >
+                    {copiedSlugUrl ? <Check className="w-3.5 h-3.5 text-[#00B32D]" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedSlugUrl ? 'Copied' : 'Copy URL'}</span>
+                  </Button>
                 </div>
-                <p className="text-[11px] text-slate-400">
-                  Customer portal: <span className="font-mono text-slate-600 font-semibold">{buildShopPortalUrl(profileForm.slug)}</span> (Permanent shop slug assigned at registration)
+                <p className="text-[11px] text-slate-400 truncate">
+                  Portal: <span className="font-mono text-slate-600 font-semibold">{buildShopPortalUrl(profileForm.slug)}</span>
                 </p>
               </div>
 
@@ -1078,7 +1181,10 @@ export const ShopSettings: React.FC = () => {
 
               {/* Physical Address */}
               <div className="sm:col-span-2 space-y-1.5">
-                <label className="text-xs font-bold text-slate-800 block">Physical Counter Address</label>
+                <label className="text-xs font-bold text-slate-800 flex items-center justify-between">
+                  <span>Physical Counter Address</span>
+                  <span className="text-[10px] font-medium text-slate-400">Optional</span>
+                </label>
                 <input
                   type="text"
                   placeholder="e.g. Shop #4, University Complex, Central Road"
@@ -1093,7 +1199,10 @@ export const ShopSettings: React.FC = () => {
 
               {/* Business Hours */}
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-800 block">Business Hours</label>
+                <label className="text-xs font-bold text-slate-800 flex items-center justify-between">
+                  <span>Business Hours</span>
+                  <span className="text-[10px] font-medium text-slate-400">Optional</span>
+                </label>
                 <input
                   type="text"
                   placeholder="9:00 AM - 9:00 PM (Mon-Sat)"

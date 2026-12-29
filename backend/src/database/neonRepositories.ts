@@ -192,6 +192,71 @@ export class NeonBusinessRepository {
     }
   }
 
+  async updateShopProfile(
+    shopId: string,
+    updates: {
+      name?: string;
+      phone?: string;
+      email?: string;
+      address?: string | null;
+      businessHours?: string | null;
+      primaryColor?: string | null;
+    }
+  ): Promise<DurableShop | null> {
+    uuid('shopId', shopId);
+    const setClauses: string[] = [];
+    const values: unknown[] = [shopId];
+
+    if (updates.name !== undefined) {
+      values.push(updates.name);
+      setClauses.push(`name = $${values.length}`);
+    }
+    if (updates.phone !== undefined) {
+      values.push(updates.phone);
+      setClauses.push(`phone = $${values.length}`);
+    }
+    if (updates.email !== undefined) {
+      values.push(updates.email);
+      setClauses.push(`email = $${values.length}`);
+    }
+    if (updates.address !== undefined) {
+      values.push(updates.address);
+      setClauses.push(`address = $${values.length}`);
+    }
+    if (updates.businessHours !== undefined) {
+      values.push(updates.businessHours);
+      setClauses.push(`business_hours = $${values.length}`);
+    }
+    if (updates.primaryColor !== undefined) {
+      values.push(updates.primaryColor);
+      setClauses.push(`primary_color = $${values.length}`);
+    }
+
+    if (setClauses.length === 0) {
+      return this.findShopById(shopId);
+    }
+
+    setClauses.push('updated_at = NOW()');
+    const client = await this.database.connect();
+    try {
+      const result = await client.query<DurableShop>(
+        `UPDATE public.shops
+         SET ${setClauses.join(', ')}
+         WHERE id = $1
+         RETURNING id::text, slug, name, tagline, address, phone, email, status,
+                   shop_code AS "shopCode",
+                   is_open AS "isOpen", business_hours AS "businessHours",
+                   logo_url AS "logoUrl", primary_color AS "primaryColor",
+                   min_order_amount::float AS "minOrderAmount",
+                   created_at AS "createdAt", updated_at AS "updatedAt"`,
+        values
+      );
+      return result.rowCount ? result.rows[0] : null;
+    } finally {
+      client.release();
+    }
+  }
+
   // ─── Memberships ─────────────────────────────────────────────────────────────
 
   async assertShopMember(shopId: string, userId: string): Promise<void> {

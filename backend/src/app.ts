@@ -11888,6 +11888,116 @@ app.patch('/api/shops/:shopId/open', createRateLimiter(30, 60_000, { bucketKey: 
   }
 });
 
+/**
+ * PATCH /api/shops/:shopId/profile
+ * Shop owner: update business profile details (preserving permanent public URL slug and omitted fields).
+ */
+app.patch('/api/shops/:shopId/profile', createRateLimiter(30, 60_000, { bucketKey: 'shop-profile-write' }), requireShopOwnerRole, requireNeonPool, async (req: Request, res: Response) => {
+  try {
+    const { shopId } = req.params;
+    const effectiveShopId = await resolvePrintFlowShopId(shopId);
+    const user = (req as any).authenticatedUser as ServerSession | undefined;
+
+    if (user?.role === 'SHOP_OWNER' && user.shopId && user.shopId !== shopId && user.shopId !== effectiveShopId) {
+      return res.status(403).json({ success: false, error: 'You cannot modify another shop.' });
+    }
+
+    const body = (req.body && typeof req.body === 'object') ? req.body : {};
+    const updates: {
+      name?: string;
+      phone?: string;
+      email?: string;
+      address?: string | null;
+      businessHours?: string | null;
+      primaryColor?: string | null;
+    } = {};
+    const fieldErrors: Record<string, string> = {};
+
+    if (body.name !== undefined) {
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      if (name.length < 2 || name.length > 120) {
+        fieldErrors.name = 'Shop Name must be between 2 and 120 characters.';
+      } else {
+        updates.name = name;
+      }
+    }
+
+    const rawPhone = body.ownerPhone !== undefined ? body.ownerPhone : body.phone;
+    if (rawPhone !== undefined) {
+      const cleaned = (typeof rawPhone === 'string' ? rawPhone : String(rawPhone ?? ''))
+        .trim()
+        .replace(/[\s-]/g, '')
+        .replace(/^\+91/, '');
+      const normalizedPhone = cleaned.startsWith('91') && cleaned.length === 12 ? cleaned.slice(2) : cleaned;
+      if (!/^[6-9]\d{9}$/.test(normalizedPhone)) {
+        fieldErrors.phone = 'Owner Mobile Phone must be a valid 10-digit Indian mobile number.';
+      } else {
+        updates.phone = normalizedPhone;
+      }
+    }
+
+    const rawEmail = body.ownerEmail !== undefined ? body.ownerEmail : body.email;
+    if (rawEmail !== undefined) {
+      const email = (typeof rawEmail === 'string' ? rawEmail : String(rawEmail ?? '')).trim().toLowerCase();
+      if (!/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(email)) {
+        fieldErrors.email = 'Please enter a valid Owner Email address.';
+      } else {
+        updates.email = email;
+      }
+    }
+
+    if (body.address !== undefined) {
+      const addr = typeof body.address === 'string' ? body.address.trim() : '';
+      if (addr.length > 300) {
+        fieldErrors.address = 'Physical Counter Address cannot exceed 300 characters.';
+      } else {
+        updates.address = addr || null;
+      }
+    }
+
+    if (body.businessHours !== undefined) {
+      const hours = typeof body.businessHours === 'string' ? body.businessHours.trim() : '';
+      if (hours.length > 120) {
+        fieldErrors.businessHours = 'Business Hours cannot exceed 120 characters.';
+      } else {
+        updates.businessHours = hours || null;
+      }
+    }
+
+    if (body.primaryColor !== undefined) {
+      const color = typeof body.primaryColor === 'string' ? body.primaryColor.trim() : '';
+      if (color && !/^#[0-9a-fA-F]{6}$/.test(color)) {
+        fieldErrors.primaryColor = 'Primary color must be a valid 6-digit hex code.';
+      } else if (color) {
+        updates.primaryColor = color;
+      }
+    }
+
+    if (Object.keys(fieldErrors).length > 0) {
+      const firstError = Object.values(fieldErrors)[0] || 'Invalid shop profile details.';
+      return res.status(400).json({ success: false, error: firstError, fieldErrors });
+    }
+
+    const updatedShop = await getBusinessRepository().updateShopProfile(effectiveShopId, updates);
+    if (!updatedShop) {
+      return res.status(404).json({ success: false, error: 'Shop not found.' });
+    }
+
+    logger.info('Shop business profile updated', { shopId: effectiveShopId, updatedFields: Object.keys(updates) });
+    return res.json({
+      success: true,
+      shop: {
+        ...updatedShop,
+        ownerPhone: (updatedShop as any).phone ?? '',
+        ownerEmail: (updatedShop as any).email ?? ''
+      }
+    });
+  } catch (error) {
+    logger.error('Failed to update shop business profile', { shopId: req.params.shopId, error: deepRedact(error) });
+    return res.status(503).json({ success: false, error: 'Could not save shop profile. Please try again.' });
+  }
+});
+
 // ── Pricing Rules ─────────────────────────────────────────────────────────────
 
 /**

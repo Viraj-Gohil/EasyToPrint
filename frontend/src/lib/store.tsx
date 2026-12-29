@@ -269,7 +269,7 @@ interface AppContextType {
 
   // Shops
   shops: Shop[];
-  updateShopProfile: (shopId: string, updates: Partial<Shop>) => void;
+  updateShopProfile: (shopId: string, updates: Partial<Shop>) => Promise<{ success: boolean; error?: string; fieldErrors?: Record<string, string> }>;
   updateShopStatus: (shopId: string, status: 'ACTIVE' | 'SUSPENDED') => void;
 
   // Razorpay Settings
@@ -1116,23 +1116,68 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Shop management methods (Enforces strict Tenant Isolation & BOLA defense)
-  const updateShopProfile = (shopId: string, updates: Partial<Shop>) => {
+  const updateShopProfile = async (
+    shopId: string,
+    updates: Partial<Shop>
+  ): Promise<{ success: boolean; error?: string; fieldErrors?: Record<string, string> }> => {
     const authz = checkShopOwnership(currentUser, shopId);
     if (!authz.authorized) {
       addAuditLog('UNAUTHORIZED_ACCESS_ATTEMPT', 'SECURITY', shopId, authz.reason || 'BOLA violation prevented');
       showToast('Access Denied', 'You are not authorized to modify another shop profile.', 'error', 4000);
-      return;
+      return { success: false, error: 'You are not authorized to modify another shop profile.' };
     }
 
     // Permanent shop slug is preserved - shop owners cannot modify public slug
     const { slug, ...safeUpdates } = updates;
+    const isOnlyOpenToggle = Object.keys(safeUpdates).length === 1 && typeof safeUpdates.isOpen === 'boolean';
 
-    setShops((prev) => {
-      const next = prev.map((s) => (s.id === shopId ? { ...s, ...safeUpdates } : s));
-      setStoredItem('shops', next);
-      return next;
-    });
-    addAuditLog('SHOP_PROFILE_UPDATED', 'SHOP', shopId, `Updated shop details: ${Object.keys(safeUpdates).join(', ')}`);
+    try {
+      const endpoint = isOnlyOpenToggle
+        ? `/api/shops/${encodeURIComponent(shopId)}/open`
+        : `/api/shops/${encodeURIComponent(shopId)}/profile`;
+      const payload = isOnlyOpenToggle ? { isOpen: safeUpdates.isOpen } : safeUpdates;
+
+      const res = await authenticatedFetch(endpoint, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.success === false) {
+        return {
+          success: false,
+          error: data.error || `Failed to save shop changes (HTTP ${res.status}).`,
+          fieldErrors: data.fieldErrors
+        };
+      }
+
+      const persistedShop = data.shop && typeof data.shop === 'object' ? data.shop : null;
+      const mergedUpdates: Partial<Shop> = persistedShop
+        ? {
+            ...safeUpdates,
+            name: persistedShop.name ?? safeUpdates.name,
+            ownerPhone: persistedShop.ownerPhone ?? persistedShop.phone ?? safeUpdates.ownerPhone,
+            ownerEmail: persistedShop.ownerEmail ?? persistedShop.email ?? safeUpdates.ownerEmail,
+            address: persistedShop.address ?? safeUpdates.address ?? '',
+            businessHours: persistedShop.businessHours ?? safeUpdates.businessHours ?? '',
+            primaryColor: persistedShop.primaryColor ?? safeUpdates.primaryColor
+          }
+        : safeUpdates;
+
+      setShops((prev) => {
+        const next = prev.map((s) => (s.id === shopId ? { ...s, ...mergedUpdates } : s));
+        setStoredItem('shops', next);
+        return next;
+      });
+      addAuditLog('SHOP_PROFILE_UPDATED', 'SHOP', shopId, `Updated shop details: ${Object.keys(safeUpdates).join(', ')}`);
+      return { success: true };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Network error while saving shop profile.'
+      };
+    }
   };
 
   const updateShopStatus = (shopId: string, status: 'ACTIVE' | 'SUSPENDED') => {

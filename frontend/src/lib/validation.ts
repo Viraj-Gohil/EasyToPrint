@@ -18,8 +18,8 @@ export const SLUG_REGEX = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 // IPv4 Address regex
 export const IPV4_REGEX = /^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/;
 
-export const validateEmail = (email: string): { isValid: boolean; error?: string } => {
-  const trimmed = email.trim();
+export const validateEmail = (email?: string | null): { isValid: boolean; error?: string } => {
+  const trimmed = typeof email === 'string' ? email.trim() : '';
   if (!trimmed) {
     return { isValid: false, error: 'Email address is required.' };
   }
@@ -29,8 +29,8 @@ export const validateEmail = (email: string): { isValid: boolean; error?: string
   return { isValid: true };
 };
 
-export const validatePhone = (phone: string, isRequired = true): { isValid: boolean; error?: string } => {
-  const trimmed = phone.trim().replace(/[\s-]/g, '');
+export const validatePhone = (phone?: string | null, isRequired = true): { isValid: boolean; error?: string } => {
+  const trimmed = (typeof phone === 'string' ? phone : '').trim().replace(/[\s-]/g, '');
   if (!trimmed) {
     if (isRequired) {
       return { isValid: false, error: '10-digit mobile number is required.' };

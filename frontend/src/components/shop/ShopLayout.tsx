@@ -257,9 +257,9 @@ export const ShopLayout: React.FC<ShopLayoutProps> = ({ children, activeTab }) =
   );
 
   return (
-    <div className="min-h-screen bg-[#f8fafc] text-slate-900 flex flex-col antialiased">
+    <div className="min-h-screen bg-[#F7F8F7] text-[#111111] flex flex-col antialiased">
       {/* COMPACT UNIFIED SHOP CONSOLE HEADER */}
-      <header className="sticky top-0 z-40 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 sm:px-4 flex items-center justify-between gap-3 shadow-2xs">
+      <header className="sticky top-0 z-40 h-14 bg-white/95 backdrop-blur-md border-b border-[#E1E7E1] px-3 sm:px-5 flex items-center justify-between gap-3">
         {/* Left: Brand & Shop Context */}
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
           {/* Mobile hamburger */}
@@ -364,8 +364,8 @@ export const ShopLayout: React.FC<ShopLayoutProps> = ({ children, activeTab }) =
               onClick={() => navigate('/shop/print-jobs')}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition-colors cursor-pointer"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping" />
-              <span>{pendingJobsCount} queued</span>
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+              <span className="tabular-nums">{pendingJobsCount} queued</span>
             </button>
           )}
 
@@ -374,10 +374,10 @@ export const ShopLayout: React.FC<ShopLayoutProps> = ({ children, activeTab }) =
             <button
               type="button"
               onClick={() => setProfileDropdownOpen(!profileDropdownOpen)}
-              className="flex items-center gap-2 p-1 pl-1.5 pr-2 rounded-lg hover:bg-slate-100 border border-transparent hover:border-slate-200 transition-all cursor-pointer"
+              className="flex items-center gap-2 p-1 pl-1.5 pr-2 rounded-lg hover:bg-slate-100 border border-transparent hover:border-[#E1E7E1] transition-all cursor-pointer"
               aria-label="User profile menu"
             >
-              <div className="w-7 h-7 rounded-lg bg-blue-600 text-white font-semibold text-xs flex items-center justify-center shadow-2xs">
+              <div className="w-7 h-7 rounded-lg bg-[#00B32D] text-white font-semibold text-xs flex items-center justify-center shadow-2xs">
                 {(currentUser?.fullName || activeShop.ownerName || 'U').slice(0, 1).toUpperCase()}
               </div>
               <span className="text-xs font-medium text-slate-800 hidden lg:inline max-w-[120px] truncate">
@@ -480,9 +480,9 @@ export const ShopLayout: React.FC<ShopLayoutProps> = ({ children, activeTab }) =
 
         {/* SIDEBAR NAVIGATION */}
         <aside
-          className={`fixed inset-y-0 left-0 z-50 bg-white text-slate-700 flex flex-col justify-between transform transition-all duration-200 ease-out lg:translate-x-0 lg:sticky lg:top-14 lg:h-[calc(100vh-3.5rem)] border-r border-slate-200 shadow-xl lg:shadow-none overflow-hidden shrink-0 ${
-            mobileMenuOpen ? 'translate-x-0 w-64' : '-translate-x-full lg:translate-x-0'
-          } ${isCollapsed ? 'lg:w-[68px]' : 'lg:w-64'}`}
+          className={`fixed inset-y-0 left-0 z-50 bg-white text-slate-700 flex flex-col justify-between transform transition-all duration-200 ease-out lg:translate-x-0 lg:sticky lg:top-14 lg:h-[calc(100vh-3.5rem)] border-r border-[#E1E7E1] shadow-xl lg:shadow-none overflow-hidden shrink-0 ${
+            mobileMenuOpen ? 'translate-x-0 w-60' : '-translate-x-full lg:translate-x-0'
+          } ${isCollapsed ? 'lg:w-[64px]' : 'lg:w-60'}`}
         >
           {/* Mobile Drawer Top Banner */}
           <div className="lg:hidden p-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
@@ -531,14 +531,14 @@ export const ShopLayout: React.FC<ShopLayoutProps> = ({ children, activeTab }) =
                             isCollapsed ? 'justify-center px-2 py-2.5' : 'justify-between px-2.5 py-2'
                           } rounded-xl text-xs transition-colors text-left cursor-pointer group ${
                             isActive
-                              ? 'text-blue-700 font-semibold bg-blue-50/90 border border-blue-200/90 shadow-2xs'
-                              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 font-medium'
+                              ? 'text-[#008F25] font-semibold bg-[#E8F8EC] border border-[#CBEBD0] shadow-2xs'
+                              : 'text-[#646B65] hover:text-[#111111] hover:bg-[#F7F8F7] font-medium'
                           }`}
                         >
                           <div className="flex items-center gap-2.5 truncate">
                             <Icon
                               className={`w-4 h-4 shrink-0 transition-colors ${
-                                isActive ? 'text-blue-600' : 'text-slate-400 group-hover:text-blue-600'
+                                isActive ? 'text-[#00B32D]' : 'text-[#71717A] group-hover:text-[#008F25]'
                               }`}
                             />
                             {!isCollapsed && <span className="truncate">{item.label}</span>}
@@ -592,14 +592,14 @@ export const ShopLayout: React.FC<ShopLayoutProps> = ({ children, activeTab }) =
                           isCollapsed ? 'justify-center px-2 py-2.5' : 'justify-between px-2.5 py-2'
                         } rounded-xl text-xs transition-colors text-left cursor-pointer group ${
                           isActive
-                            ? 'text-blue-700 font-semibold bg-blue-50/90 border border-blue-200/90 shadow-2xs'
-                            : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100 font-medium'
+                            ? 'text-[#008F25] font-semibold bg-[#E8F8EC] border border-[#CBEBD0] shadow-2xs'
+                            : 'text-[#646B65] hover:text-[#111111] hover:bg-[#F7F8F7] font-medium'
                         }`}
                       >
                         <div className="flex items-center gap-2.5 truncate">
                           <Icon
                             className={`w-4 h-4 shrink-0 transition-colors ${
-                              isActive ? 'text-blue-600' : 'text-slate-400 group-hover:text-blue-600'
+                              isActive ? 'text-[#00B32D]' : 'text-[#71717A] group-hover:text-[#008F25]'
                             }`}
                           />
                           {!isCollapsed && <span className="truncate">{item.label}</span>}
@@ -648,8 +648,8 @@ export const ShopLayout: React.FC<ShopLayoutProps> = ({ children, activeTab }) =
         </aside>
 
         {/* Content Viewport */}
-        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 overflow-y-auto">
-
+        <main className="flex-1 min-w-0 p-4 sm:p-5 lg:p-6 overflow-y-auto">
+          <div className="max-w-[1440px] mx-auto w-full">
           {/* Animated Tab Content Switcher */}
           <AnimatePresence mode="wait">
             <motion.div
@@ -657,11 +657,12 @@ export const ShopLayout: React.FC<ShopLayoutProps> = ({ children, activeTab }) =
               initial={{ opacity: 0, y: 4 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.15, ease: 'easeOut' }}
+              transition={{ duration: 0.12, ease: 'easeOut' }}
             >
               {children}
             </motion.div>
           </AnimatePresence>
+          </div>
         </main>
       </div>
     </div>
